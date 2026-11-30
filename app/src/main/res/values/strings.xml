@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Android Camera Agent</string>
+    <string name="gateway_host_hint">Gateway host (e.g. 192.168.1.10)</string>
+    <string name="gateway_port_hint">Port (default 8765)</string>
+    <string name="connect">Connect</string>
+    <string name="disconnect">Disconnect</string>
+    <string name="status_disconnected">Disconnected</string>
+    <string name="status_connecting">Connecting…</string>
+    <string name="status_connected">Connected</string>
+    <string name="status_registered">Registered</string>
+    <string name="capture_test">Test Capture</string>
+    <string name="permission_camera_rationale">Camera access is required so this phone can act as a remote camera for AI agents on your local network.</string>
+    <string name="notification_channel_name">Camera Agent</string>
+    <string name="notification_title">Camera Agent active</string>
+    <string name="notification_text">Listening for capture requests from the gateway</string>
+</resources>
