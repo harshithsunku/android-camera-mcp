@@ -114,42 +114,42 @@ jobs:
           PREV_TAG=$(git describe --tags --abbrev=0 --match 'v*' "${GITHUB_SHA}^" 2>/dev/null || true)
           if [ -n "$PREV_TAG" ]; then
             CHANGELOG=$(git log "${PREV_TAG}..HEAD" --pretty=format:"- %s (\`%h\`) — %an")
-            CHANGELOG_SCOPE="Thay đổi từ \`${PREV_TAG}\` đến \`${SHORT_SHA}\`"
+            CHANGELOG_SCOPE="Changes since \`${PREV_TAG}\`"
           else
             CHANGELOG=$(git log -n 15 --pretty=format:"- %s (\`%h\`) — %an")
-            CHANGELOG_SCOPE="Các thay đổi gần nhất"
+            CHANGELOG_SCOPE="Recent Changes"
           fi
 
           if [ -z "$CHANGELOG" ]; then
-            CHANGELOG="- Build lại từ commit \`${SHORT_SHA}\`"
+            CHANGELOG="- Rebuild from commit \`${SHORT_SHA}\`"
           fi
 
           cat > release-assets/RELEASE_NOTES.md <<EOF
           ## Android Camera Agent — APK Release
 
-          ### Quét mã QR để tải APK trực tiếp trên điện thoại
+          ### Scan QR Code to Download APK on Android
 
-          <img src="${QR_IMAGE_URL}" width="240" alt="QR Code tải APK" />
+          <img src="${QR_IMAGE_URL}" width="240" alt="Download APK QR Code" />
 
-          **Link tải trực tiếp:** [${APK_FILENAME}](${APK_DOWNLOAD_URL})
+          **Direct Download:** [${APK_FILENAME}](${APK_DOWNLOAD_URL})
 
           ---
 
-          ### Thông tin bản build
-          - **Phiên bản:** \`v${VERSION_NAME}\` (versionCode \`${VERSION_CODE}\`)
-          - **Release tag:** \`${RELEASE_TAG}\`
-          - **Commit:** \`${SHORT_SHA}\` ([Xem commit](https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}))
-          - **Thời gian build:** ${BUILD_TIME}
-          - **Dung lượng:** ${APK_SIZE}
+          ### Build Details
+          - **Version:** \`v${VERSION_NAME}\` (versionCode \`${VERSION_CODE}\`)
+          - **Release Tag:** \`${RELEASE_TAG}\`
+          - **Commit:** \`${SHORT_SHA}\` ([View commit](https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}))
+          - **Built At:** ${BUILD_TIME}
+          - **APK Size:** ${APK_SIZE}
           - **SHA-256:** \`${APK_SHA256}\`
 
           ### ${CHANGELOG_SCOPE}
           ${CHANGELOG}
 
-          ### Hướng dẫn cài đặt nhanh
-          1. Quét mã QR phía trên bằng camera điện thoại Android (hoặc bấm link tải trực tiếp).
-          2. Tải xuống và mở tệp \`${APK_FILENAME}\`.
-          3. Nếu Android yêu cầu, cho phép cài đặt ứng dụng từ nguồn này (*Install unknown apps*).
+          ### Quick Install Guide
+          1. Scan the QR code above with your Android phone camera (or tap the direct download link).
+          2. Open \`${APK_FILENAME}\` to install (Android 10 / API 29+ required).
+          3. Allow *Install unknown apps* if prompted by Android.
           EOF
 
       - name: Publish GitHub Release

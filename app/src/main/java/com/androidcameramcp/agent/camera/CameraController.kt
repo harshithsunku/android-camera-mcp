@@ -456,9 +456,11 @@ class CameraController(
                 }
 
                 override fun onError(exception: ImageCaptureException) {
-                    cont.resumeWithException(
-                        CameraOpException(CAPTURE_FAILED, exception.message ?: "capture error")
-                    )
+                    if (cont.isActive) {
+                        cont.resumeWithException(
+                            CameraOpException(CAPTURE_FAILED, exception.message ?: "capture error")
+                        )
+                    }
                 }
             })
         }
@@ -500,7 +502,7 @@ class CameraController(
             maxWidth?.let { it.toDouble() / uprightW } ?: 1.0,
             maxHeight?.let { it.toDouble() / uprightH } ?: 1.0,
         )
-        if (scale >= 1.0 && rotation == 0) {
+        if (scale >= 1.0 && rotation == 0 && quality >= 95) {
             return CaptureResult(bytes, uprightW, uprightH, cameraId)
         }
 

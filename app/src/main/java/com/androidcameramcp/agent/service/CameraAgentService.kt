@@ -22,6 +22,8 @@ import com.androidcameramcp.agent.R
 import com.androidcameramcp.agent.agent.AgentCore
 import com.androidcameramcp.agent.camera.CameraController
 import com.androidcameramcp.agent.ui.MainActivity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -61,6 +63,7 @@ class CameraAgentService : LifecycleService() {
     private lateinit var cameraExecutor: ExecutorService
     private lateinit var camera: CameraController
     private var agent: AgentCore? = null
+    private var connectJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
 
@@ -115,13 +118,16 @@ class CameraAgentService : LifecycleService() {
     }
 
     private fun connect(host: String, port: Int) {
-        lifecycleScope.launch {
+        connectJob?.cancel()
+        connectJob = lifecycleScope.launch {
             agent?.stop()
             agent = null
             _status.update { it.copy(running = true, connection = "Starting camera…", detail = "") }
 
             try {
                 camera.start(this@CameraAgentService)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 // Keep going: the agent retries opening the camera on each command.
                 Log.e(tag, "Camera start failed", e)
@@ -140,6 +146,8 @@ class CameraAgentService : LifecycleService() {
     }
 
     private fun shutdown() {
+        connectJob?.cancel()
+        connectJob = null
         agent?.stop()
         agent = null
         camera.stop()
@@ -203,6 +211,8 @@ class CameraAgentService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        connectJob?.cancel()
+        connectJob = null
         agent?.stop()
         agent = null
         camera.stop()
