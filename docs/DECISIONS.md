@@ -31,3 +31,23 @@
 **Decision:** APK build is a required CI deliverable.
 
 **Reason:** Repeatable builds and downloadable APK artifacts without requiring a local Android development environment for every build.
+
+## ADR-006: Gateway runs as a separate daemon
+
+**Decision:** The gateway (phone connections) and the MCP stdio server run as separate processes, linked by a local API on 127.0.0.1.
+
+**Reason:** MCP clients spawn and kill their stdio servers freely. When the gateway lived inside that process, every client restart dropped the phone, and a second client failed to bind the device port.
+
+**Trade-off:** One more process to start (`python main.py gateway`).
+
+## ADR-007: CameraX bound to a foreground service
+
+**Decision:** `CameraAgentService` owns CameraX, the TCP client and the agent; CameraX is bound to the service lifecycle.
+
+**Reason:** Binding to the Activity closed the camera when the screen turned off or the app went to the background, while the phone still looked online.
+
+## ADR-008: No authentication
+
+**Decision:** No pairing or token.
+
+**Reason:** The system is used only on a trusted home LAN. Revisit before exposing the gateway port anywhere else.

@@ -3,9 +3,10 @@ package com.androidcameramcp.agent.agent
 import android.content.Context
 import android.provider.Settings
 import android.util.Log
-import androidx.lifecycle.LifecycleOwner
 import com.androidcameramcp.agent.camera.CameraController
+import com.androidcameramcp.agent.camera.CameraOpException
 import com.androidcameramcp.agent.transport.TcpClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -13,6 +14,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONException
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -20,55 +22,67 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * High-level agent: registration, heartbeat, serialized command dispatch.
  *
- * Camera operations are strictly serialized via [cameraMutex] so concurrent
- * MCP requests cannot crash or deadlock the CameraX session.
+ * Camera operations are serialized via [cameraMutex]. [scope] must run on the
+ * main thread (CameraX binding requirement); network I/O is moved to IO
+ * threads inside [TcpClient].
  */
 class AgentCore(
     private val context: Context,
     private val scope: CoroutineScope,
     private val camera: CameraController,
-    private val lifecycleOwner: LifecycleOwner,
     private val onStatus: (String) -> Unit,
 ) {
     private val tag = "AgentCore"
     private val cameraMutex = Mutex()
-    private val busy = AtomicBoolean(false)
+    private val captureBusy = AtomicBoolean(false)
 
     val deviceId: String by lazy {
         val androidId = Settings.Secure.getString(
             context.contentResolver,
-            Settings.Secure.ANDROID_ID
+            Settings.Secure.ANDROID_ID,
         ) ?: UUID.randomUUID().toString()
         "android-$androidId"
     }
 
+    private val appVersion: String by lazy {
+        try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.0.0"
+        } catch (_: Exception) {
+            "0.0.0"
+        }
+    }
+
     private var tcp: TcpClient? = null
     private var heartbeatJob: Job? = null
-    private var capabilities: JSONObject = JSONObject()
 
     fun start(host: String, port: Int) {
-        capabilities = camera.discoverCapabilities()
-        tcp = TcpClient(
+        val client = TcpClient(
             scope = scope,
             onControlMessage = { msg -> scope.launch { handleControl(msg) } },
             onConnectionState = { state, detail ->
-                onStatus("${state.name}${detail?.let { ": $it" } ?: ""}")
-                if (state == TcpClient.State.CONNECTED) {
-                    scope.launch { register() }
-                }
+                scope.launch { onConnectionState(state, detail) }
             },
         )
-        tcp?.connect(host, port)
+        tcp = client
+        client.connect(host, port)
     }
 
     fun stop() {
         heartbeatJob?.cancel()
+        heartbeatJob = null
         tcp?.disconnect()
         tcp = null
-        scope.launch {
-            cameraMutex.withLock {
-                camera.unbind()
+    }
+
+    private fun onConnectionState(state: TcpClient.State, detail: String?) {
+        onStatus("${state.name}${detail?.let { ": $it" } ?: ""}")
+        when (state) {
+            TcpClient.State.CONNECTED -> scope.launch { register() }
+            TcpClient.State.DISCONNECTED -> {
+                heartbeatJob?.cancel()
+                heartbeatJob = null
             }
+            else -> Unit
         }
     }
 
@@ -78,15 +92,13 @@ class AgentCore(
             put("protocol_version", 1)
             put("device_id", deviceId)
             put("device_name", android.os.Build.MODEL ?: "Android Camera")
-            put("app_version", "0.1.0")
+            put("app_version", appVersion)
             put("platform", "android")
-            put("capabilities", capabilities)
+            put("capabilities", camera.capabilities())
         }
         try {
             tcp?.sendJson(msg)
-            tcp?.markRegistered()
             startHeartbeat()
-            onStatus("Registered as $deviceId")
         } catch (e: Exception) {
             Log.e(tag, "Register failed", e)
             onStatus("Register failed: ${e.message}")
@@ -97,18 +109,36 @@ class AgentCore(
         heartbeatJob?.cancel()
         heartbeatJob = scope.launch {
             while (isActive) {
-                delay(10_000)
+                delay(HEARTBEAT_INTERVAL_MS)
                 try {
-                    val hb = JSONObject().apply {
-                        put("type", "heartbeat")
-                        put("device_id", deviceId)
-                        put("timestamp_ms", System.currentTimeMillis())
-                    }
-                    tcp?.sendJson(hb)
+                    tcp?.sendJson(
+                        JSONObject().apply {
+                            put("type", "heartbeat")
+                            put("device_id", deviceId)
+                            put("timestamp_ms", System.currentTimeMillis())
+                        }
+                    )
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.w(tag, "Heartbeat failed: ${e.message}")
                 }
             }
+        }
+    }
+
+    private suspend fun sendCapabilities() {
+        try {
+            tcp?.sendJson(
+                JSONObject().apply {
+                    put("type", "capabilities")
+                    put("device_id", deviceId)
+                    put("camera_id", camera.activeCameraId ?: JSONObject.NULL)
+                    put("capabilities", camera.capabilities())
+                }
+            )
+        } catch (e: Exception) {
+            Log.w(tag, "Capabilities update failed: ${e.message}")
         }
     }
 
@@ -118,8 +148,10 @@ class AgentCore(
             "response" -> {
                 if (msg.optString("request_id") == "register" && msg.optBoolean("success")) {
                     tcp?.markRegistered()
+                    onStatus("REGISTERED as $deviceId")
                 }
             }
+            "heartbeat_ack" -> Unit // liveness only; any received frame resets the read timeout
             else -> Log.d(tag, "Unhandled: $msg")
         }
     }
@@ -128,148 +160,142 @@ class AgentCore(
         val requestId = msg.optString("request_id")
         val action = msg.optString("action")
         val params = msg.optJSONObject("params") ?: JSONObject()
-
         Log.i(tag, "Command $action id=$requestId params=$params")
-
-        // Fast reject if camera is mid-operation (extra safety beyond mutex)
-        if (action == "capture" && busy.get()) {
-            replyError(requestId, "CAMERA_BUSY", "Camera is currently processing another request")
-            return
-        }
 
         try {
             when (action) {
                 "get_status" -> replySuccess(requestId, JSONObject().apply {
-                    put("state", if (busy.get()) "capturing" else "idle")
+                    put("state", if (captureBusy.get()) "capturing" else "idle")
                     put("device_id", deviceId)
-                    put("busy", busy.get())
+                    put("camera_id", camera.activeCameraId ?: JSONObject.NULL)
                 })
                 "capture" -> doCapture(requestId, params)
                 "set_zoom" -> {
-                    val ratio = params.optDouble("zoom_ratio", 1.0).toFloat()
-                    val applied = cameraMutex.withLock { camera.setZoom(ratio) }
+                    if (!params.has("zoom_ratio")) throw invalid("zoom_ratio is required")
+                    val ratio = params.getDouble("zoom_ratio").toFloat()
+                    val applied = withCamera { camera.setZoom(ratio) }
                     replySuccess(requestId, JSONObject().put("zoom_ratio", applied.toDouble()))
                 }
                 "set_torch" -> {
                     val enabled = params.optBoolean("enabled", false)
-                    cameraMutex.withLock { camera.setTorch(enabled) }
+                    withCamera { camera.setTorch(enabled) }
                     replySuccess(requestId, JSONObject().put("enabled", enabled))
                 }
                 "set_flash" -> {
                     val mode = params.optString("mode", "off")
-                    cameraMutex.withLock { camera.setFlashMode(mode) }
+                    withCamera { camera.setFlashMode(mode) }
                     replySuccess(requestId, JSONObject().put("mode", mode))
                 }
                 "set_focus" -> {
-                    val mode = params.optString("mode", "auto")
+                    val mode = params.optString("mode", "continuous")
                     val distance = if (params.has("distance")) params.getDouble("distance").toFloat() else null
-                    cameraMutex.withLock { camera.setFocusMode(mode, distance) }
-                    replySuccess(requestId, JSONObject().apply {
-                        put("mode", mode)
-                        if (distance != null) put("distance", distance.toDouble())
-                    })
+                    val data = withCamera { camera.setFocus(mode, distance) }
+                    replySuccess(requestId, data)
                 }
                 "set_exposure" -> {
-                    cameraMutex.withLock {
-                        if (params.optBoolean("auto", true) && !params.has("exposure_compensation")) {
-                            camera.resetExposureAuto()
-                        } else {
-                            val steps = params.optInt("exposure_compensation", 0)
-                            camera.setExposureCompensation(steps)
-                        }
-                    }
-                    replySuccess(requestId, JSONObject().apply {
-                        put("exposure_compensation", params.optInt("exposure_compensation", 0))
-                        put("auto", params.optBoolean("auto", true))
-                    })
+                    val steps = params.optInt("exposure_compensation", 0)
+                    val applied = withCamera { camera.setExposure(steps) }
+                    replySuccess(requestId, JSONObject().put("exposure_compensation", applied))
                 }
                 "select_camera" -> {
-                    val camId = params.optString("camera_id", "0")
-                    cameraMutex.withLock {
-                        camera.selectCamera(lifecycleOwner, camId)
-                    }
-                    replySuccess(requestId, JSONObject().put("camera_id", camId))
-                }
-                "stream_start" -> {
-                    // MVP: acknowledge with a synthetic stream id; full streaming in later phase
-                    val streamId = "stream-${System.currentTimeMillis()}"
+                    val camId = params.optString("camera_id", "")
+                    if (camId.isEmpty()) throw invalid("camera_id is required")
+                    withCamera { camera.selectCamera(camId) }
+                    sendCapabilities()
                     replySuccess(requestId, JSONObject().apply {
-                        put("stream_id", streamId)
-                        put("note", "Streaming frames not fully implemented in this build; use capture/preview")
+                        put("camera_id", camera.activeCameraId)
+                        put("capabilities", camera.capabilities())
                     })
-                }
-                "stream_stop" -> {
-                    replySuccess(requestId, JSONObject().put("stopped", true))
                 }
                 else -> replyError(requestId, "UNKNOWN_ACTION", "Unknown action: $action")
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: CameraOpException) {
+            replyError(requestId, e.code, e.message ?: e.code)
+        } catch (e: JSONException) {
+            replyError(requestId, "INVALID_ARGUMENT", e.message ?: "bad params")
         } catch (e: Exception) {
             Log.e(tag, "Command failed", e)
-            replyError(requestId, "INTERNAL_ERROR", e.message ?: "unknown")
+            replyError(requestId, "INTERNAL_ERROR", e.message ?: e.javaClass.simpleName)
         }
     }
 
+    private suspend fun <T> withCamera(block: suspend () -> T): T = cameraMutex.withLock {
+        camera.ensureStarted()
+        block()
+    }
+
     private suspend fun doCapture(requestId: String, params: JSONObject) {
-        if (!busy.compareAndSet(false, true)) {
+        if (!captureBusy.compareAndSet(false, true)) {
             replyError(requestId, "CAMERA_BUSY", "Camera is currently processing another request")
             return
         }
         try {
-            cameraMutex.withLock {
-                val quality = params.optInt("quality", 90).coerceIn(1, 100)
-                val width = if (params.has("width")) params.getInt("width") else null
-                val height = if (params.has("height")) params.getInt("height") else null
+            val quality = params.optInt("quality", 90).coerceIn(1, 100)
+            val maxDim = optPositiveInt(params, "max_dimension")
+            val maxW = listOfNotNull(optPositiveInt(params, "width"), maxDim).minOrNull()
+            val maxH = listOfNotNull(optPositiveInt(params, "height"), maxDim).minOrNull()
+            val wantedCamera = params.optString("camera_id", "")
 
-                if (params.has("zoom_ratio")) {
-                    camera.setZoom(params.getDouble("zoom_ratio").toFloat())
+            var cameraChanged = false
+            val result = withCamera {
+                if (wantedCamera.isNotEmpty() && wantedCamera != camera.activeCameraId) {
+                    camera.selectCamera(wantedCamera)
+                    cameraChanged = true
                 }
-                if (params.has("torch")) {
-                    camera.setTorch(params.getBoolean("torch"))
-                }
-                if (params.has("flash_mode")) {
-                    camera.setFlashMode(params.getString("flash_mode"))
-                }
-                if (params.has("focus_mode")) {
-                    camera.setFocusMode(params.getString("focus_mode"))
-                }
+                if (params.has("zoom_ratio")) camera.setZoom(params.getDouble("zoom_ratio").toFloat())
+                if (params.has("torch")) camera.setTorch(params.getBoolean("torch"))
+                if (params.has("flash_mode")) camera.setFlashMode(params.getString("flash_mode"))
+                if (params.has("focus_mode")) camera.setFocus(params.getString("focus_mode"), null)
                 if (params.has("exposure_compensation")) {
-                    camera.setExposureCompensation(params.getInt("exposure_compensation"))
+                    camera.setExposure(params.getInt("exposure_compensation"))
                 }
+                camera.capture(quality, maxW, maxH)
+            }
+            if (cameraChanged) sendCapabilities()
 
-                val result = try {
-                    camera.capture(quality = quality, targetWidth = width, targetHeight = height)
-                } catch (e: Exception) {
-                    replyError(requestId, "CAPTURE_FAILED", e.message ?: "capture error")
-                    return
+            val meta = JSONObject().apply {
+                put("mime_type", "image/jpeg")
+                put("width", result.width)
+                put("height", result.height)
+                put("camera_id", result.cameraId ?: JSONObject.NULL)
+                put("payload_follows", true)
+            }
+            try {
+                val client = tcp
+                if (client != null) {
+                    client.sendJsonThenJpeg(responseJson(requestId, meta), result.jpeg)
+                } else {
+                    Log.w(tag, "Capture done but not connected")
                 }
-
-                val meta = JSONObject().apply {
-                    put("mime_type", "image/jpeg")
-                    put("width", result.width)
-                    put("height", result.height)
-                    put("payload_follows", true)
-                }
-                replySuccess(requestId, meta)
-                try {
-                    tcp?.sendJpeg(result.jpeg)
-                } catch (e: Exception) {
-                    Log.e(tag, "Failed to send JPEG", e)
-                }
+            } catch (e: Exception) {
+                Log.e(tag, "Failed to send JPEG", e)
             }
         } finally {
-            busy.set(false)
+            captureBusy.set(false)
         }
     }
 
+    private fun optPositiveInt(params: JSONObject, key: String): Int? {
+        if (!params.has(key) || params.isNull(key)) return null
+        val v = params.getInt(key)
+        if (v <= 0) throw invalid("$key must be positive")
+        return v
+    }
+
+    private fun invalid(message: String) = CameraOpException("INVALID_ARGUMENT", message)
+
+    private fun responseJson(requestId: String, data: JSONObject) = JSONObject().apply {
+        put("type", "response")
+        put("request_id", requestId)
+        put("success", true)
+        put("data", data)
+    }
+
     private suspend fun replySuccess(requestId: String, data: JSONObject) {
-        val resp = JSONObject().apply {
-            put("type", "response")
-            put("request_id", requestId)
-            put("success", true)
-            put("data", data)
-        }
         try {
-            tcp?.sendJson(resp)
+            tcp?.sendJson(responseJson(requestId, data))
         } catch (e: Exception) {
             Log.e(tag, "Reply send failed", e)
         }
@@ -292,9 +318,12 @@ class AgentCore(
         }
     }
 
-    suspend fun localCapture(): CameraController.CaptureResult {
-        return cameraMutex.withLock {
-            camera.capture(quality = 90)
-        }
+    /** Capture for the on-phone "Test Capture" button. */
+    suspend fun localCapture(): CameraController.CaptureResult =
+        withCamera { camera.capture(95, LOCAL_PREVIEW_MAX, LOCAL_PREVIEW_MAX) }
+
+    companion object {
+        private const val HEARTBEAT_INTERVAL_MS = 10_000L
+        const val LOCAL_PREVIEW_MAX = 1600
     }
 }

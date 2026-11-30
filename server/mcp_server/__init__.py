@@ -1,5 +1,5 @@
-"""MCP server exposing camera tools."""
+"""MCP server exposing camera tools.
 
-from .tools import create_mcp_server
-
-__all__ = ["create_mcp_server"]
+Import submodules directly (mcp_server.tools, mcp_server.gateway_client);
+the package does not import the MCP SDK eagerly.
+"""

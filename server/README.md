@@ -1,38 +1,50 @@
 # Server – Camera Gateway + MCP
 
-Python implementation of the Camera Gateway (TCP) and MCP server.
+Python implementation of the Camera Gateway (TCP) and the MCP server.
 
 ## Requirements
 
 - Python 3.10+
-- Dependencies in `requirements.txt` / `pyproject.toml`
+- `pip install -r requirements.txt` (MCP Python SDK 1.x, pinned `<2`)
 
 ## Run
 
 ```bash
-pip install -r requirements.txt
+# 1. Gateway daemon: phone listener on 0.0.0.0:8765, local API on 127.0.0.1:8766
+python main.py gateway
+python main.py gateway --port 8765 --api-port 8766 -v
 
-# Combined: TCP gateway + MCP over stdio
-python main.py --host 0.0.0.0 --port 8765
-
-# Gateway only (no MCP)
-python main.py --gateway-only --port 8765 -v
+# 2. MCP over stdio (started by the MCP client, one process per client)
+python main.py mcp
+python main.py            # same as "mcp"
 ```
 
 ## MCP tools
 
 | Tool | Description |
 |------|-------------|
-| `camera_list` | List connected Android agents |
-| `camera_info` | Detailed capabilities of one device |
-| `camera_capture` | Take a JPEG still (returns image content) |
-| `camera_set_zoom` | Set zoom ratio |
-| `camera_set_torch` | Enable/disable torch |
-| `camera_stream_start` / `camera_stream_stop` | Temporary stream (stub in MVP) |
+| `camera_list` | List connected Android agents and their cameras |
+| `camera_info` | Per-camera capabilities, active camera, pending commands |
+| `camera_capture` | JPEG still, default 1600 px long edge (`max_dimension=0` for full size) |
+| `camera_preview` | Small 640 px snapshot to check framing |
+| `camera_set_zoom` | Zoom ratio on the active camera |
+| `camera_set_torch` | Torch on/off |
+| `camera_set_flash` | Flash mode off/auto/on |
+| `camera_set_focus` | continuous / auto (one scan) / manual distance |
+| `camera_set_exposure` | Exposure compensation in EV steps |
+| `camera_select_lens` | Switch active camera by id |
+
+## Tests
+
+```bash
+pip install pytest
+python -m pytest -q
+```
 
 ## Development notes
 
 - Device protocol framing lives in `protocol/`.
-- Registry + request correlation in `gateway/`.
-- MCP tool wrappers in `mcp_server/tools.py`.
-- The gateway and MCP share the same process and `GatewayServer` instance.
+- `gateway/server.py`: device connections, registry, request/JPEG correlation.
+- `gateway/api.py`: local control API used by MCP processes.
+- `mcp_server/gateway_client.py`: client for that API.
+- `mcp_server/tools.py`: MCP tool wrappers.

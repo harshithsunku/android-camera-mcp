@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
-"""Android Camera MCP – Gateway + MCP Server entry point.
+"""Android Camera MCP entry point.
 
-Usage:
-  python -m main                 # stdio MCP (for Claude Desktop / Cursor etc.)
-  python -m main --tcp 8765      # also start TCP gateway on port 8765
-  python -m main --host 0.0.0.0 --port 8765
+Two processes:
 
-The TCP gateway accepts connections from the Android Camera Agent.
-The MCP server runs over stdio by default (compatible with most MCP clients).
+  python main.py gateway [--host 0.0.0.0] [--port 8765] [--api-port 8766]
+      Long-running daemon. Accepts the phone's TCP connection and serves a
+      local control API on 127.0.0.1:8766.
+
+  python main.py mcp [--api-port 8766]
+      MCP server over stdio, started by the MCP client (Claude Desktop,
+      Cursor, Kiro...). Forwards tool calls to the gateway daemon.
+      "mcp" is the default when no subcommand is given.
+
+Keeping them separate means restarting or opening several MCP clients never
+drops the phone connection or fights over the device port.
 """
 
 from __future__ import annotations
@@ -23,79 +29,71 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from gateway.server import GatewayServer
-from mcp_server.tools import create_mcp_server
-
 
 def setup_logging(verbose: bool = False) -> None:
-    level = logging.DEBUG if verbose else logging.INFO
+    # stderr only: stdout carries the MCP stdio protocol.
     logging.basicConfig(
-        level=level,
+        level=logging.DEBUG if verbose else logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         datefmt="%H:%M:%S",
+        stream=sys.stderr,
     )
 
 
-async def run_gateway_only(host: str, port: int) -> None:
+async def run_gateway(host: str, port: int, api_host: str, api_port: int) -> None:
+    from gateway.api import ApiServer
+    from gateway.server import GatewayServer
+
     gateway = GatewayServer(host=host, port=port)
+    api = ApiServer(gateway, host=api_host, port=api_port)
     await gateway.start()
-    logging.getLogger("main").info("Gateway running – press Ctrl+C to stop")
     try:
-        while True:
-            await asyncio.sleep(3600)
-    except asyncio.CancelledError:
-        pass
+        await api.start()
+        logging.getLogger("main").info("Gateway running - press Ctrl+C to stop")
+        await asyncio.Event().wait()
     finally:
+        await api.stop()
         await gateway.stop()
 
 
+def run_mcp(api_host: str, api_port: int) -> None:
+    from mcp_server.gateway_client import GatewayClient
+    from mcp_server.tools import create_mcp_server
+
+    mcp = create_mcp_server(GatewayClient(host=api_host, port=api_port))
+    asyncio.run(mcp.run_stdio_async())
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Android Camera MCP")
+    sub = parser.add_subparsers(dest="command")
+
+    gw = sub.add_parser("gateway", help="Run the phone gateway daemon")
+    gw.add_argument("--host", default="0.0.0.0", help="Device listener bind host")
+    gw.add_argument("--port", type=int, default=8765, help="Device listener TCP port")
+    gw.add_argument("--api-host", default="127.0.0.1", help="Local API bind host")
+    gw.add_argument("--api-port", type=int, default=8766, help="Local API TCP port")
+    gw.add_argument("-v", "--verbose", action="store_true", help="Debug logging")
+
+    mc = sub.add_parser("mcp", help="Run the MCP stdio server (default)")
+    mc.add_argument("--api-host", default="127.0.0.1", help="Gateway API host")
+    mc.add_argument("--api-port", type=int, default=8766, help="Gateway API port")
+    mc.add_argument("-v", "--verbose", action="store_true", help="Debug logging")
+    return parser
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Android Camera MCP Server")
-    parser.add_argument(
-        "--host",
-        default="0.0.0.0",
-        help="Gateway bind host (default 0.0.0.0)",
-    )
-    parser.add_argument(
-        "--port",
-        type=int,
-        default=8765,
-        help="Gateway TCP port (default 8765)",
-    )
-    parser.add_argument(
-        "--gateway-only",
-        action="store_true",
-        help="Run only the TCP gateway (no MCP stdio)",
-    )
-    parser.add_argument(
-        "-v",
-        "--verbose",
-        action="store_true",
-        help="Debug logging",
-    )
-    args = parser.parse_args()
+    argv = sys.argv[1:]
+    if not argv or argv[0] not in ("gateway", "mcp", "-h", "--help"):
+        argv = ["mcp", *argv]
+    args = build_parser().parse_args(argv)
     setup_logging(args.verbose)
 
-    if args.gateway_only:
-        asyncio.run(run_gateway_only(args.host, args.port))
-        return
-
-    # Combined mode: start gateway in background, then run MCP over stdio
-    gateway = GatewayServer(host=args.host, port=args.port)
-    mcp = create_mcp_server(gateway)
-
-    async def _start_gateway() -> None:
-        await gateway.start()
-
-    # FastMCP / official MCP SDK uses its own event loop for stdio.
-    # We start the gateway on the same loop before handing control to MCP.
-    async def _combined() -> None:
-        await gateway.start()
-        # Run MCP stdio transport
-        await mcp.run_stdio_async()
-
     try:
-        asyncio.run(_combined())
+        if args.command == "gateway":
+            asyncio.run(run_gateway(args.host, args.port, args.api_host, args.api_port))
+        else:
+            run_mcp(args.api_host, args.api_port)
     except KeyboardInterrupt:
         pass
 

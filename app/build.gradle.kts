@@ -11,8 +11,8 @@ android {
         applicationId = "com.androidcameramcp.agent"
         minSdk = 29          // Android 10+
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -50,7 +50,13 @@ dependencies {
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.constraintlayout:constraintlayout:2.2.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    // LifecycleService: CameraX is bound to the foreground service, not the Activity
+    implementation("androidx.lifecycle:lifecycle-service:2.8.7")
     implementation("androidx.activity:activity-ktx:1.9.3")
+    // ListenableFuture.await() for CameraX futures
+    implementation("androidx.concurrent:concurrent-futures-ktx:1.2.0")
+    // androidx.annotation.OptIn for CameraX Camera2 interop
+    implementation("androidx.annotation:annotation-experimental:1.4.1")
 
     // Camera
     val cameraxVersion = "1.4.0"
@@ -62,9 +68,7 @@ dependencies {
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // JSON
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
-    // or use org.json which is built-in
+    // JSON: the built-in org.json is used
 
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

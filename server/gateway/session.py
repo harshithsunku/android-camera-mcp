@@ -1,4 +1,10 @@
-"""Request/response correlation with timeouts and stale cleanup."""
+"""Request/response correlation with timeouts and stale cleanup.
+
+Each pending request remembers the device connection it was sent on.
+Responses (and JPEG payloads) are only accepted from that same connection,
+so a late reply from a dropped socket can never complete a request that was
+issued on a newer connection.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +15,15 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
 
+def error_result(code: str, message: str) -> Dict[str, Any]:
+    return {
+        "success": False,
+        "data": None,
+        "error": {"code": code, "message": message},
+        "image": None,
+    }
+
+
 @dataclass
 class PendingRequest:
     request_id: str
@@ -16,6 +31,7 @@ class PendingRequest:
     device_id: str
     created_at: float
     future: asyncio.Future
+    connection: Any = None
     timeout: float = 30.0
     was_capture: bool = False
 
@@ -38,24 +54,28 @@ class SessionManager:
         self,
         device_id: str,
         action: str,
+        connection: Any = None,
         timeout: float = 30.0,
         was_capture: bool = False,
     ) -> PendingRequest:
-        request_id = self.new_request_id()
         loop = asyncio.get_running_loop()
-        future: asyncio.Future = loop.create_future()
         pending = PendingRequest(
-            request_id=request_id,
+            request_id=self.new_request_id(),
             action=action,
             device_id=device_id,
             created_at=time.time(),
-            future=future,
+            future=loop.create_future(),
+            connection=connection,
             timeout=timeout,
             was_capture=was_capture,
         )
         async with self._lock:
-            self._pending[request_id] = pending
+            self._pending[pending.request_id] = pending
         return pending
+
+    async def get(self, request_id: str) -> Optional[PendingRequest]:
+        async with self._lock:
+            return self._pending.get(request_id)
 
     async def complete(
         self,
@@ -64,18 +84,25 @@ class SessionManager:
         data: Optional[Dict[str, Any]] = None,
         error: Optional[Dict[str, str]] = None,
         image: Optional[bytes] = None,
+        connection: Any = None,
     ) -> Optional[PendingRequest]:
+        """Resolve a pending request.
+
+        If ``connection`` is given, the request is only completed when it was
+        sent on that connection; otherwise the reply is treated as stale.
+        """
         async with self._lock:
-            pending = self._pending.pop(request_id, None)
-        if not pending or pending.future.done():
+            pending = self._pending.get(request_id)
+            if not pending:
+                return None
+            if connection is not None and pending.connection is not connection:
+                return None
+            del self._pending[request_id]
+        if pending.future.done():
             return None
-        result = {
-            "success": success,
-            "data": data,
-            "error": error,
-            "image": image,
-        }
-        pending.future.set_result(result)
+        pending.future.set_result(
+            {"success": success, "data": data, "error": error, "image": image}
+        )
         return pending
 
     async def wait(
@@ -85,70 +112,50 @@ class SessionManager:
     ) -> Dict[str, Any]:
         timeout = timeout if timeout is not None else pending.timeout
         try:
-            return await asyncio.wait_for(pending.future, timeout=timeout)
+            return await asyncio.wait_for(
+                asyncio.shield(pending.future), timeout=timeout
+            )
         except asyncio.TimeoutError:
             async with self._lock:
                 self._pending.pop(pending.request_id, None)
-            return {
-                "success": False,
-                "data": None,
-                "error": {
-                    "code": "REQUEST_TIMEOUT",
-                    "message": (
-                        f"No response within {timeout}s. "
-                        "Device may be offline, busy, or the network is slow. "
-                        "The command was not retried automatically."
-                    ),
-                },
-                "image": None,
-            }
+            return error_result(
+                "REQUEST_TIMEOUT",
+                f"No response within {timeout}s. Device may be offline, busy, "
+                "or the network is slow. The command was not retried automatically.",
+            )
 
-    async def cancel_for_device(self, device_id: str) -> None:
+    async def cancel_for_connection(self, connection: Any) -> int:
+        """Fail every request that was sent on a connection that has closed."""
         async with self._lock:
             to_cancel = [
-                rid
-                for rid, p in self._pending.items()
-                if p.device_id == device_id and not p.future.done()
+                rid for rid, p in self._pending.items() if p.connection is connection
             ]
-            for rid in to_cancel:
-                p = self._pending.pop(rid)
-                if not p.future.done():
-                    p.future.set_result(
-                        {
-                            "success": False,
-                            "data": None,
-                            "error": {
-                                "code": "DEVICE_DISCONNECTED",
-                                "message": "Device disconnected while command was in flight",
-                            },
-                            "image": None,
-                        }
+            cancelled = [self._pending.pop(rid) for rid in to_cancel]
+        for p in cancelled:
+            if not p.future.done():
+                p.future.set_result(
+                    error_result(
+                        "DEVICE_DISCONNECTED",
+                        "Device disconnected while command was in flight",
                     )
+                )
+        return len(cancelled)
 
     async def purge_expired(self) -> int:
         now = time.time()
-        removed = 0
         async with self._lock:
-            expired = [
+            expired_ids = [
                 rid
                 for rid, p in self._pending.items()
-                if now - p.created_at > p.timeout and not p.future.done()
+                if now - p.created_at > p.timeout
             ]
-            for rid in expired:
-                p = self._pending.pop(rid)
+            expired = [self._pending.pop(rid) for rid in expired_ids]
+        for p in expired:
+            if not p.future.done():
                 p.future.set_result(
-                    {
-                        "success": False,
-                        "data": None,
-                        "error": {
-                            "code": "REQUEST_TIMEOUT",
-                            "message": "Request expired (stale)",
-                        },
-                        "image": None,
-                    }
+                    error_result("REQUEST_TIMEOUT", "Request expired (stale)")
                 )
-                removed += 1
-        return removed
+        return len(expired)
 
     async def pending_count(self, device_id: Optional[str] = None) -> int:
         async with self._lock:

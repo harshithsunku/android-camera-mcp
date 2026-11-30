@@ -59,7 +59,7 @@ The gateway should reject or queue conflicting operations according to a documen
 7. Gateway validates payload length and image type.
 8. MCP server returns the image as MCP image content.
 
-## Streaming path
+## Streaming path (planned, Phase 3, not implemented)
 
 - `camera_stream_start` sets target frame rate and quality limits.
 - Android emits frames only while stream state is active.
@@ -79,4 +79,18 @@ The gateway should reject or queue conflicting operations according to a documen
 
 ## Deployment
 
-For initial development, gateway and MCP server can run on the same LAN machine. The Android app connects to a manually configured host/port. Later options include mDNS discovery and a small pairing UI.
+Two processes on the same LAN machine:
+
+- `python main.py gateway`: long-running daemon. Listens for the phone on
+  `0.0.0.0:8765` and serves a local control API on `127.0.0.1:8766`.
+- `python main.py mcp`: MCP stdio server started by each MCP client. It holds
+  no device state and forwards tool calls to the gateway API.
+
+Restarting an MCP client therefore does not drop the phone, and several MCP
+clients can share one phone. The Android app connects to a manually configured
+host/port. Later options include mDNS discovery.
+
+On Android, `CameraAgentService` (a `LifecycleService` running in the
+foreground with type `camera`) owns CameraX, the TCP client and the agent.
+CameraX is bound to the service lifecycle, so captures keep working with the
+screen off. The Activity only starts/stops the service and displays its status.

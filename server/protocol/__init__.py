@@ -1,6 +1,6 @@
 """Device protocol framing and message types for Android Camera Agent."""
 
-from .framing import FrameDecoder, FrameEncoder, MessageKind
+from .framing import FrameDecoder, FrameEncoder, FramingError, MessageKind
 from .messages import (
     CommandMessage,
     ErrorCodes,
@@ -12,6 +12,7 @@ from .messages import (
 __all__ = [
     "FrameDecoder",
     "FrameEncoder",
+    "FramingError",
     "MessageKind",
     "CommandMessage",
     "ErrorCodes",

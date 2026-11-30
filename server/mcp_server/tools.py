@@ -1,9 +1,14 @@
 """MCP tool definitions for the Android Camera system.
 
-Design goals for resilience:
+Design goals:
 - Every tool returns a clear text/image result; never hangs the AI on a dead phone.
-- Capture is rate-limited server-side; spam is rejected with RATE_LIMITED.
-- Advanced controls are capability-aware (phone reports what it supports).
+- Capture is rate-limited by the gateway; spam is rejected with RATE_LIMITED.
+- Controls are capability-aware: the phone reports what the active camera
+  supports and answers UNSUPPORTED_CONTROL for anything else.
+
+The tools talk to a "backend" with the GatewayServer method surface:
+list_devices, get_device, capture, send_command. In normal use this is a
+GatewayClient that forwards calls to the gateway daemon.
 """
 
 from __future__ import annotations
@@ -11,34 +16,87 @@ from __future__ import annotations
 import base64
 import json
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ImageContent, TextContent
 
-from gateway.server import GatewayServer
+from .gateway_client import GatewayUnavailable
 
 logger = logging.getLogger("mcp_camera")
+
+# Most LLM vision inputs are downscaled to ~1.5K px anyway. Sending full
+# 12+ MP images only costs upload time and can exceed client image limits.
+DEFAULT_MAX_DIMENSION = 1600
+PREVIEW_MAX_DIMENSION = 640
 
 
 def _err_text(result: Dict[str, Any]) -> str:
     err = result.get("error") or {}
-    code = err.get("code", "UNKNOWN")
-    msg = err.get("message", "unknown error")
-    return f"[{code}] {msg}"
+    return f"[{err.get('code', 'UNKNOWN')}] {err.get('message', 'unknown error')}"
 
 
-def create_mcp_server(gateway: GatewayServer) -> FastMCP:
+def _gateway_error(e: Exception) -> str:
+    if isinstance(e, GatewayUnavailable):
+        return f"[GATEWAY_UNAVAILABLE] {e}"
+    return f"[GATEWAY_ERROR] {e}"
+
+
+def _describe_cameras(caps: Dict[str, Any]) -> str:
+    cams = caps.get("cameras")
+    if not isinstance(cams, list) or not cams:
+        return str(caps.get("camera_ids"))
+    parts = []
+    for c in cams:
+        if isinstance(c, dict):
+            parts.append(f"{c.get('id')}({c.get('facing')})")
+    return ", ".join(parts)
+
+
+def _image_contents(result: Dict[str, Any], label: str) -> List[Any]:
+    data = result.get("data") or {}
+    image = result.get("image")
+    contents: List[Any] = [
+        TextContent(
+            type="text",
+            text=(
+                f"{label} {data.get('width')}x{data.get('height')} JPEG, "
+                f"camera_id={data.get('camera_id')}, "
+                f"{len(image) if image else 0} bytes"
+            ),
+        )
+    ]
+    if image:
+        contents.append(
+            ImageContent(
+                type="image",
+                data=base64.b64encode(image).decode("ascii"),
+                mimeType="image/jpeg",
+            )
+        )
+    else:
+        contents.append(TextContent(type="text", text="(No JPEG payload received)"))
+    return contents
+
+
+def create_mcp_server(backend: Any) -> FastMCP:
     mcp = FastMCP(
         "android-camera",
         instructions=(
             "Control Android phones acting as remote cameras on the local network. "
             "Always call camera_list first. Prefer camera_capture for stills. "
             "Do not spam capture: the server rate-limits (~1.5s between shots) and "
-            "rejects excess requests with RATE_LIMITED. If DEVICE_OFFLINE or "
-            "REQUEST_TIMEOUT appears, wait and retry later — do not loop rapidly."
+            "rejects excess requests with RATE_LIMITED. If DEVICE_OFFLINE, "
+            "REQUEST_TIMEOUT or GATEWAY_UNAVAILABLE appears, wait and retry later; "
+            "do not loop rapidly. Controls not listed for the active camera return "
+            "UNSUPPORTED_CONTROL."
         ),
     )
+
+    async def _command(
+        device_id: str, action: str, params: Dict[str, Any], timeout: float
+    ) -> Dict[str, Any]:
+        return await backend.send_command(device_id, action, params=params, timeout=timeout)
 
     # ---- Discovery ----
 
@@ -46,9 +104,12 @@ def create_mcp_server(gateway: GatewayServer) -> FastMCP:
     async def camera_list() -> str:
         """List connected Android camera agents, online status and capabilities.
 
-        Prefer this before any capture. Devices without recent heartbeat are marked offline.
+        Call this before any capture. Devices without a recent heartbeat are marked offline.
         """
-        devices = await gateway.list_devices()
+        try:
+            devices = await backend.list_devices()
+        except Exception as e:
+            return _gateway_error(e)
         if not devices:
             return (
                 "No Android camera agents are currently connected. "
@@ -60,16 +121,20 @@ def create_mcp_server(gateway: GatewayServer) -> FastMCP:
             caps = d.get("capabilities") or {}
             lines.append(
                 f"- {d['device_id']}: {d.get('device_name')} [{online}] "
-                f"state={d.get('state')} cameras={caps.get('camera_ids')} "
-                f"controls={caps.get('controls')} "
-                f"max={caps.get('max_jpeg_width')}x{caps.get('max_jpeg_height')}"
+                f"state={d.get('state')} active_camera={d.get('camera_id')} "
+                f"cameras=[{_describe_cameras(caps)}] "
+                f"controls={caps.get('controls')}"
             )
         return "Connected devices:\n" + "\n".join(lines)
 
     @mcp.tool()
     async def camera_info(device_id: str) -> str:
-        """Return detailed info, capabilities and pending command count for a device."""
-        info = await gateway.get_device(device_id)
+        """Detailed info for a device: per-camera capabilities (zoom range,
+        exposure range, flash, manual focus), active camera and pending commands."""
+        try:
+            info = await backend.get_device(device_id)
+        except Exception as e:
+            return _gateway_error(e)
         if not info:
             return f"Device '{device_id}' is not connected. Use camera_list."
         return json.dumps(info, indent=2, default=str)
@@ -80,6 +145,7 @@ def create_mcp_server(gateway: GatewayServer) -> FastMCP:
     async def camera_capture(
         device_id: str,
         camera_id: Optional[str] = None,
+        max_dimension: int = DEFAULT_MAX_DIMENSION,
         width: Optional[int] = None,
         height: Optional[int] = None,
         jpeg_quality: int = 90,
@@ -91,96 +157,72 @@ def create_mcp_server(gateway: GatewayServer) -> FastMCP:
     ) -> list:
         """Capture a JPEG still. Rate-limited (~1.5s between captures per device).
 
-        flash_mode: off | auto | on (if supported)
-        focus_mode: auto | continuous | manual (if supported)
-        exposure_compensation: integer EV steps within device range
+        Size: the image is downscaled to fit within max_dimension on its long
+        edge (default 1600) and within width x height if given. Aspect ratio is
+        kept and the image is never upscaled. Use max_dimension=0 for the full
+        sensor resolution (large and slow).
+        camera_id: switch to this camera before capturing (see camera_info).
+        flash_mode: off | auto | on (if the camera has a flash)
+        focus_mode: auto (one AF scan) | continuous
+        exposure_compensation: integer EV steps within the camera's range
         On RATE_LIMITED / DEVICE_OFFLINE / REQUEST_TIMEOUT: wait, do not spam retry.
         """
-        result = await gateway.capture(
-            device_id=device_id,
-            camera_id=camera_id,
-            width=width,
-            height=height,
-            jpeg_quality=jpeg_quality,
-            zoom_ratio=zoom_ratio,
-            torch=torch,
-            flash_mode=flash_mode,
-            focus_mode=focus_mode,
-            exposure_compensation=exposure_compensation,
-        )
-
+        try:
+            result = await backend.capture(
+                device_id=device_id,
+                camera_id=camera_id,
+                width=width,
+                height=height,
+                max_dimension=max_dimension if max_dimension and max_dimension > 0 else None,
+                jpeg_quality=jpeg_quality,
+                zoom_ratio=zoom_ratio,
+                torch=torch,
+                flash_mode=flash_mode,
+                focus_mode=focus_mode,
+                exposure_compensation=exposure_compensation,
+            )
+        except Exception as e:
+            return [TextContent(type="text", text=f"Capture failed: {_gateway_error(e)}")]
         if not result.get("success"):
             return [TextContent(type="text", text=f"Capture failed: {_err_text(result)}")]
-
-        image = result.get("image")
-        data = result.get("data") or {}
-        meta = (
-            f"OK {data.get('width')}x{data.get('height')} JPEG "
-            f"(mime={data.get('mime_type')})"
-        )
-        contents: list = [TextContent(type="text", text=meta)]
-        if image:
-            b64 = base64.b64encode(image).decode("ascii")
-            contents.append(
-                ImageContent(type="image", data=b64, mimeType="image/jpeg")
-            )
-        else:
-            contents.append(
-                TextContent(
-                    type="text",
-                    text="(Response OK but no JPEG payload — network may have dropped the binary frame)",
-                )
-            )
-        return contents
+        return _image_contents(result, "OK")
 
     @mcp.tool()
-    async def camera_preview(
-        device_id: str,
-        width: int = 640,
-        height: int = 480,
-        jpeg_quality: int = 70,
-    ) -> list:
-        """One low-latency preview frame (still a snapshot, not a stream). Same rate limits as capture."""
-        result = await gateway.capture(
-            device_id=device_id,
-            width=width,
-            height=height,
-            jpeg_quality=jpeg_quality,
-            timeout=20.0,
-        )
+    async def camera_preview(device_id: str, jpeg_quality: int = 70) -> list:
+        """One small, quick frame (640 px long edge) to check framing before a
+        full capture. It is a snapshot, not a stream, and shares the capture rate limit."""
+        try:
+            result = await backend.capture(
+                device_id=device_id,
+                max_dimension=PREVIEW_MAX_DIMENSION,
+                jpeg_quality=jpeg_quality,
+                timeout=20.0,
+            )
+        except Exception as e:
+            return [TextContent(type="text", text=f"Preview failed: {_gateway_error(e)}")]
         if not result.get("success"):
             return [TextContent(type="text", text=f"Preview failed: {_err_text(result)}")]
-        image = result.get("image")
-        data = result.get("data") or {}
-        contents: list = [
-            TextContent(
-                type="text",
-                text=f"Preview {data.get('width')}x{data.get('height')}",
-            )
-        ]
-        if image:
-            contents.append(
-                ImageContent(
-                    type="image",
-                    data=base64.b64encode(image).decode("ascii"),
-                    mimeType="image/jpeg",
-                )
-            )
-        return contents
+        return _image_contents(result, "Preview")
 
     # ---- Controls ----
 
+    async def _control(
+        device_id: str, action: str, params: Dict[str, Any], timeout: float = 10.0
+    ) -> Dict[str, Any]:
+        try:
+            return await _command(device_id, action, params, timeout)
+        except Exception as e:
+            return {
+                "success": False,
+                "error": {"code": "GATEWAY_UNAVAILABLE", "message": str(e)},
+            }
+
     @mcp.tool()
-    async def camera_set_zoom(
-        device_id: str,
-        zoom_ratio: float,
-        camera_id: Optional[str] = None,
-    ) -> str:
-        """Set zoom ratio. Clamp is applied on device to supported range."""
-        params: Dict[str, Any] = {"zoom_ratio": zoom_ratio}
-        if camera_id:
-            params["camera_id"] = camera_id
-        result = await gateway.send_command(device_id, "set_zoom", params=params, timeout=10.0)
+    async def camera_set_zoom(device_id: str, zoom_ratio: float) -> str:
+        """Set the zoom ratio on the active camera. The phone clamps it to the
+        supported range (see zoom_range in camera_info; values below 1.0 are
+        possible on cameras with an ultra-wide range)."""
+        result = await _control(device_id, "set_zoom", {"zoom_ratio": zoom_ratio})
         if result.get("success"):
             data = result.get("data") or {}
             return f"Zoom set to {data.get('zoom_ratio', zoom_ratio)}"
@@ -188,23 +230,19 @@ def create_mcp_server(gateway: GatewayServer) -> FastMCP:
 
     @mcp.tool()
     async def camera_set_torch(device_id: str, enabled: bool) -> str:
-        """Enable or disable torch (continuous light)."""
-        result = await gateway.send_command(
-            device_id, "set_torch", params={"enabled": enabled}, timeout=10.0
-        )
+        """Enable or disable the torch (continuous light) on the active camera."""
+        result = await _control(device_id, "set_torch", {"enabled": enabled})
         if result.get("success"):
             return f"Torch {'ON' if enabled else 'OFF'}"
         return f"Failed: {_err_text(result)}"
 
     @mcp.tool()
     async def camera_set_flash(device_id: str, mode: str) -> str:
-        """Set flash mode for the next capture: off | auto | on."""
+        """Set flash mode for later captures: off | auto | on."""
         mode = mode.lower().strip()
         if mode not in ("off", "auto", "on"):
             return "Invalid mode. Use: off | auto | on"
-        result = await gateway.send_command(
-            device_id, "set_flash", params={"mode": mode}, timeout=10.0
-        )
+        result = await _control(device_id, "set_flash", {"mode": mode})
         if result.get("success"):
             return f"Flash mode set to {mode}"
         return f"Failed: {_err_text(result)}"
@@ -212,38 +250,42 @@ def create_mcp_server(gateway: GatewayServer) -> FastMCP:
     @mcp.tool()
     async def camera_set_focus(
         device_id: str,
-        mode: str = "auto",
+        mode: str = "continuous",
         distance: Optional[float] = None,
     ) -> str:
-        """Set focus mode: auto | continuous | manual. distance is 0.0–1.0 for manual (if supported)."""
+        """Set focus mode.
+
+        continuous: camera keeps focusing on its own (default).
+        auto: run one autofocus scan at the image center now.
+        manual: fixed focus; distance 0.0 = infinity (far) ... 1.0 = closest
+        focus distance. Only works if camera_info shows manual_focus=true for
+        the active camera; otherwise UNSUPPORTED_CONTROL is returned.
+        """
         mode = mode.lower().strip()
+        if mode not in ("continuous", "auto", "manual"):
+            return "Invalid mode. Use: continuous | auto | manual"
         params: Dict[str, Any] = {"mode": mode}
-        if distance is not None:
+        if mode == "manual":
+            if distance is None:
+                return "Manual focus needs distance (0.0 = infinity ... 1.0 = closest)"
             params["distance"] = max(0.0, min(1.0, distance))
-        result = await gateway.send_command(
-            device_id, "set_focus", params=params, timeout=10.0
-        )
+        result = await _control(device_id, "set_focus", params)
         if result.get("success"):
-            return f"Focus mode={mode}" + (f" distance={distance}" if distance is not None else "")
+            data = result.get("data") or {}
+            return f"Focus updated: {data}"
         return f"Failed: {_err_text(result)}"
 
     @mcp.tool()
     async def camera_set_exposure(
         device_id: str,
         exposure_compensation: Optional[int] = None,
-        auto: bool = True,
     ) -> str:
-        """Set exposure compensation (EV steps) or return to auto exposure.
-
-        exposure_compensation is device-specific integer steps; use camera_info for range.
-        """
-        params: Dict[str, Any] = {"auto": auto}
+        """Set exposure compensation in EV steps (range in camera_info), or omit
+        the value to return to 0 (plain auto exposure)."""
+        params: Dict[str, Any] = {}
         if exposure_compensation is not None:
             params["exposure_compensation"] = exposure_compensation
-            params["auto"] = False
-        result = await gateway.send_command(
-            device_id, "set_exposure", params=params, timeout=10.0
-        )
+        result = await _control(device_id, "set_exposure", params)
         if result.get("success"):
             data = result.get("data") or {}
             return f"Exposure updated: {data}"
@@ -251,55 +293,14 @@ def create_mcp_server(gateway: GatewayServer) -> FastMCP:
 
     @mcp.tool()
     async def camera_select_lens(device_id: str, camera_id: str) -> str:
-        """Switch active camera/lens. camera_id must be one reported by camera_info."""
-        result = await gateway.send_command(
-            device_id,
-            "select_camera",
-            params={"camera_id": camera_id},
-            timeout=15.0,
-        )
-        if result.get("success"):
-            return f"Selected camera_id={camera_id}"
-        return f"Failed: {_err_text(result)}"
-
-    @mcp.tool()
-    async def camera_stream_start(
-        device_id: str,
-        fps: int = 3,
-        width: Optional[int] = None,
-        height: Optional[int] = None,
-        jpeg_quality: int = 70,
-    ) -> str:
-        """Start a temporary low-FPS JPEG stream. Always call camera_stream_stop when done."""
-        params: Dict[str, Any] = {
-            "fps": max(1, min(fps, 5)),
-            "quality": jpeg_quality,
-        }
-        if width:
-            params["width"] = width
-        if height:
-            params["height"] = height
-        result = await gateway.send_command(
-            device_id, "stream_start", params=params, timeout=15.0
+        """Switch the active camera/lens. camera_id must be one listed in
+        camera_info (cameras[].id). Capabilities are refreshed after the switch."""
+        result = await _control(
+            device_id, "select_camera", {"camera_id": camera_id}, timeout=15.0
         )
         if result.get("success"):
             data = result.get("data") or {}
-            return f"Stream started: stream_id={data.get('stream_id')} (remember to stop)"
-        return f"Failed: {_err_text(result)}"
-
-    @mcp.tool()
-    async def camera_stream_stop(
-        device_id: str, stream_id: Optional[str] = None
-    ) -> str:
-        """Stop an active stream (idempotent)."""
-        params: Dict[str, Any] = {}
-        if stream_id:
-            params["stream_id"] = stream_id
-        result = await gateway.send_command(
-            device_id, "stream_stop", params=params, timeout=10.0
-        )
-        if result.get("success"):
-            return "Stream stopped"
+            return f"Selected camera_id={data.get('camera_id', camera_id)}"
         return f"Failed: {_err_text(result)}"
 
     return mcp

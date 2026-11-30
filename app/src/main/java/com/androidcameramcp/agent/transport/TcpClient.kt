@@ -1,24 +1,41 @@
 package com.androidcameramcp.agent.transport
 
+import android.os.SystemClock
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONException
 import org.json.JSONObject
+import java.io.BufferedOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.util.concurrent.atomic.AtomicBoolean
+import java.net.SocketTimeoutException
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.min
 import kotlin.random.Random
 
 /**
  * Persistent TCP client with reconnect, framing and JSON helpers.
+ *
+ * - All writes go through one mutex, so frames from heartbeats and replies
+ *   can never interleave on the socket.
+ * - A response and its JPEG payload are written under the same lock.
+ * - The gateway answers every heartbeat. If nothing is received for
+ *   [READ_TIMEOUT_MS] the connection is treated as dead and re-opened,
+ *   instead of waiting for TCP keepalive (which can take hours).
+ * - A framing error closes the socket; the reconnect starts a clean stream.
  */
 class TcpClient(
     private val scope: CoroutineScope,
@@ -29,163 +46,157 @@ class TcpClient(
 
     private val tag = "TcpClient"
     private val encoder = FrameEncoder()
-    private val decoder = FrameDecoder()
+    private val writeMutex = Mutex()
 
-    private var socket: Socket? = null
-    private var input: InputStream? = null
-    private var output: OutputStream? = null
-    private var readerJob: Job? = null
-    private var reconnectJob: Job? = null
+    /** elapsedRealtime when the current write started, 0 if no write is running. */
+    private val writeStartedAt = AtomicLong(0)
 
-    private val intentionalClose = AtomicBoolean(false)
+    @Volatile private var socket: Socket? = null
+    @Volatile private var output: OutputStream? = null
+    @Volatile private var running = false
+    private var loopJob: Job? = null
+
     @Volatile var state: State = State.DISCONNECTED
         private set
 
-    private var host: String = ""
-    private var port: Int = 8765
-    private var backoffMs = 1000L
-    private val maxBackoffMs = 30_000L
-
     fun connect(host: String, port: Int) {
-        this.host = host
-        this.port = port
-        intentionalClose.set(false)
-        backoffMs = 1000L
-        reconnectJob?.cancel()
-        scope.launch { connectOnce() }
+        running = true
+        loopJob?.cancel()
+        closeQuietly(socket)
+        loopJob = scope.launch(Dispatchers.IO) { runLoop(host, port) }
     }
 
     fun disconnect() {
-        intentionalClose.set(true)
-        reconnectJob?.cancel()
-        readerJob?.cancel()
-        closeSocket()
+        running = false
+        loopJob?.cancel()
+        loopJob = null
+        closeQuietly(socket)
         setState(State.DISCONNECTED, null)
     }
 
-    suspend fun sendJson(obj: JSONObject) = withContext(Dispatchers.IO) {
-        val bytes = encoder.encodeJson(obj.toString().toByteArray(Charsets.UTF_8))
-        val out = output ?: throw IllegalStateException("Not connected")
-        out.write(bytes)
-        out.flush()
+    fun markRegistered() {
+        if (state == State.CONNECTED) setState(State.REGISTERED, "Registered with gateway")
     }
 
-    suspend fun sendJpeg(jpeg: ByteArray) = withContext(Dispatchers.IO) {
-        val bytes = encoder.encodeJpeg(jpeg)
-        val out = output ?: throw IllegalStateException("Not connected")
-        out.write(bytes)
-        out.flush()
+    suspend fun sendJson(obj: JSONObject) {
+        send(encoder.encodeJson(obj.toString().toByteArray(Charsets.UTF_8)))
     }
 
-    private suspend fun connectOnce() {
-        if (intentionalClose.get()) return
-        setState(State.CONNECTING, "Connecting to $host:$port…")
-        try {
-            withContext(Dispatchers.IO) {
-                closeSocket()
-                val s = Socket()
+    /** Write a JSON response and the JPEG payload that belongs to it, back to back. */
+    suspend fun sendJsonThenJpeg(obj: JSONObject, jpeg: ByteArray) {
+        send(
+            encoder.encodeJson(obj.toString().toByteArray(Charsets.UTF_8)),
+            encoder.encodeJpeg(jpeg),
+        )
+    }
+
+    private suspend fun send(vararg frames: ByteArray) = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            val out = output ?: throw IOException("Not connected")
+            writeStartedAt.set(SystemClock.elapsedRealtime())
+            try {
+                for (f in frames) out.write(f)
+                out.flush()
+            } catch (e: IOException) {
+                // Force the reader to fail and the loop to reconnect.
+                closeQuietly(socket)
+                throw e
+            } finally {
+                writeStartedAt.set(0)
+            }
+        }
+    }
+
+    private suspend fun runLoop(host: String, port: Int) {
+        var backoffMs = INITIAL_BACKOFF_MS
+        while (running && currentCoroutineContext().isActive) {
+            setState(State.CONNECTING, "Connecting to $host:$port…")
+            val s = Socket()
+            var reason: String
+            try {
                 s.tcpNoDelay = true
                 s.keepAlive = true
-                s.connect(InetSocketAddress(host, port), 10_000)
+                s.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+                s.soTimeout = READ_TIMEOUT_MS
                 socket = s
-                input = s.getInputStream()
-                output = s.getOutputStream()
-                decoder.reset()
-            }
-            setState(State.CONNECTED, "TCP connected")
-            backoffMs = 1000L
-            startReader()
-        } catch (e: Exception) {
-            Log.w(tag, "Connect failed: ${e.message}")
-            setState(State.DISCONNECTED, e.message)
-            scheduleReconnect()
-        }
-    }
-
-    private fun startReader() {
-        readerJob?.cancel()
-        readerJob = scope.launch(Dispatchers.IO) {
-            val buf = ByteArray(64 * 1024)
-            try {
-                while (isActive) {
-                    val n = input?.read(buf) ?: -1
-                    if (n < 0) break
-                    decoder.feed(buf, 0, n)
-                    while (true) {
-                        val frame = try {
-                            decoder.decodeOne()
-                        } catch (e: Exception) {
-                            Log.w(tag, "Decode error: ${e.message}")
-                            null
-                        } ?: break
-                        val (kind, content) = frame
-                        if (kind == MessageKind.JSON) {
-                            try {
-                                val json = JSONObject(String(content, Charsets.UTF_8))
-                                withContext(Dispatchers.Main) {
-                                    onControlMessage(json)
-                                }
-                            } catch (e: Exception) {
-                                Log.w(tag, "Bad JSON: ${e.message}")
-                            }
-                        }
-                        // JPEG from server is unexpected in MVP; ignore
-                    }
-                }
+                output = BufferedOutputStream(s.getOutputStream(), 64 * 1024)
+                backoffMs = INITIAL_BACKOFF_MS
+                setState(State.CONNECTED, "TCP connected")
+                readLoop(s.getInputStream())
+                reason = "Gateway closed the connection"
+            } catch (e: CancellationException) {
+                closeQuietly(s)
+                throw e
             } catch (e: Exception) {
-                if (!intentionalClose.get()) {
-                    Log.w(tag, "Read error: ${e.message}")
-                }
+                reason = e.message ?: e.javaClass.simpleName
+                if (running) Log.w(tag, "Connection error: $reason")
             } finally {
-                if (!intentionalClose.get()) {
-                    setState(State.DISCONNECTED, "Connection lost")
-                    scheduleReconnect()
+                if (socket === s) {
+                    output = null
+                    socket = null
                 }
+                closeQuietly(s)
+            }
+            // Stopped, or replaced by a newer connect() call.
+            if (!running || !currentCoroutineContext().isActive) break
+
+            val waitMs = backoffMs + Random.nextLong(0, backoffMs / 4 + 1)
+            setState(State.DISCONNECTED, "$reason. Reconnecting in ${(waitMs + 500) / 1000}s")
+            delay(waitMs)
+            backoffMs = min(backoffMs * 2, MAX_BACKOFF_MS)
+        }
+    }
+
+    private fun readLoop(input: InputStream) {
+        val decoder = FrameDecoder()
+        val buf = ByteArray(64 * 1024)
+        while (running) {
+            val n = try {
+                input.read(buf)
+            } catch (e: SocketTimeoutException) {
+                // A long upload blocks our heartbeat; that is not a dead link.
+                val startedAt = writeStartedAt.get()
+                if (startedAt != 0L &&
+                    SystemClock.elapsedRealtime() - startedAt < MAX_WRITE_STALL_MS
+                ) {
+                    continue
+                }
+                throw IOException("No data from gateway for ${READ_TIMEOUT_MS / 1000}s")
+            }
+            if (n < 0) return
+            decoder.feed(buf, 0, n)
+            while (true) {
+                val (kind, content) = decoder.decodeOne() ?: break
+                if (kind != MessageKind.JSON) continue // server never sends JPEG
+                val json = try {
+                    JSONObject(String(content, Charsets.UTF_8))
+                } catch (e: JSONException) {
+                    Log.w(tag, "Bad JSON from gateway: ${e.message}")
+                    continue
+                }
+                onControlMessage(json)
             }
         }
-    }
-
-    private fun scheduleReconnect() {
-        if (intentionalClose.get()) return
-        reconnectJob?.cancel()
-        reconnectJob = scope.launch {
-            val jitter = Random.nextLong(0, backoffMs / 4 + 1)
-            val wait = backoffMs + jitter
-            Log.i(tag, "Reconnecting in ${wait}ms")
-            delay(wait)
-            backoffMs = min(backoffMs * 2, maxBackoffMs)
-            connectOnce()
-        }
-    }
-
-    private fun closeSocket() {
-        try {
-            input?.close()
-        } catch (_: Exception) {
-        }
-        try {
-            output?.close()
-        } catch (_: Exception) {
-        }
-        try {
-            socket?.close()
-        } catch (_: Exception) {
-        }
-        input = null
-        output = null
-        socket = null
     }
 
     private fun setState(s: State, detail: String?) {
         state = s
-        scope.launch(Dispatchers.Main) {
-            onConnectionState(s, detail)
+        onConnectionState(s, detail)
+    }
+
+    private fun closeQuietly(s: Socket?) {
+        try {
+            s?.close()
+        } catch (_: Exception) {
         }
     }
 
-    fun markRegistered() {
-        if (state == State.CONNECTED || state == State.REGISTERED) {
-            setState(State.REGISTERED, "Registered with gateway")
-        }
+    companion object {
+        private const val CONNECT_TIMEOUT_MS = 10_000
+        // Heartbeat is every 10s and the gateway acks each one.
+        private const val READ_TIMEOUT_MS = 35_000
+        private const val MAX_WRITE_STALL_MS = 120_000L
+        private const val INITIAL_BACKOFF_MS = 1_000L
+        private const val MAX_BACKOFF_MS = 30_000L
     }
 }
