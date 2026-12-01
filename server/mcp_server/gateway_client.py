@@ -121,6 +121,13 @@ class GatewayClient:
         result = await self._call("capture", params, timeout=timeout + _TIMEOUT_MARGIN_S)
         return self._decode_result(result)
 
+    async def analyze(self, device_id: str, timeout: float = 30.0, **kwargs: Any) -> Dict[str, Any]:
+        params = {k: v for k, v in kwargs.items() if v is not None}
+        params["device_id"] = device_id
+        params["timeout"] = timeout
+        result = await self._call("analyze", params, timeout=timeout + _TIMEOUT_MARGIN_S)
+        return self._decode_result(result)
+
     async def preview(
         self,
         device_id: str,

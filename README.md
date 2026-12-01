@@ -25,6 +25,7 @@ Android Camera MCP connects a **Kotlin / CameraX Android foreground service agen
 - **Built-In Resilience**: Connection-scoped device registry, mutex-serialized JSON+JPEG framing, 10s heartbeats with ack, exponential backoff reconnect (immediate when Wi-Fi returns), per-device FIFO command queue, per-command deadlines enforced on the phone, and a capture watchdog that reopens a stuck camera.
 - **Fast Preview & Temporary Streaming**: `camera_preview` grabs a frame from the live camera feed without the still-capture sequence; `camera_stream_*` pushes low-FPS frames that stop on duration, idle timeout, thermal limit or disconnect.
 - **Traceable**: every command is logged on the phone (SQLite log database with a log screen, crash report) and on the gateway with request ID and queue / phone / transfer timing.
+- **On-device OCR / barcodes / scene stats**: `camera_analyze` runs ML Kit on the phone and returns text boxes + exposure/focus hints without uploading a large image.
 - **On-device crop / ROI**: `crop_x/y/w/h` (0..1) crop on the phone before transfer; combine with `zoom_ratio` and `max_dimension` so the AI never downloads a full multi‑MP frame just to inspect a corner.
 - **Capture presets**: `general`, `document`, `macro`, `low_light` via the `preset` argument on `camera_capture` (explicit params always win).
 - **mDNS discovery**: gateway advertises `_android-camera-mcp._tcp` when `zeroconf` is installed; the app has a **Discover** button.

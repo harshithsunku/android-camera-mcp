@@ -49,6 +49,7 @@ ALLOWED_ACTIONS = {
     "get_status",
     "capture",
     "preview_frame",
+    "analyze",
     "set_zoom",
     "set_focus",
     "set_exposure",
@@ -804,6 +805,56 @@ class GatewayServer:
         if result.get("success") and isinstance(result.get("data"), dict):
             result["data"].setdefault("source", "capture")
         return result
+
+
+    async def analyze(
+        self,
+        device_id: str,
+        max_dimension: int = 1280,
+        jpeg_quality: int = 85,
+        still: bool = False,
+        include_image: bool = False,
+        ocr: bool = True,
+        barcodes: bool = True,
+        stats: bool = True,
+        crop_x: Optional[float] = None,
+        crop_y: Optional[float] = None,
+        crop_w: Optional[float] = None,
+        crop_h: Optional[float] = None,
+        timeout: float = 30.0,
+    ) -> Dict[str, Any]:
+        """Run on-device OCR / barcode / image-stats analysis on the phone.
+
+        Returns structured JSON (text blocks with boxes, barcodes, exposure
+        hints). By default no image payload is transferred.
+        """
+        max_dimension = int(streams.clamp(int(max_dimension), 320, 2560))
+        params: Dict[str, Any] = {
+            "max_dimension": max_dimension,
+            "quality": max(1, min(100, int(jpeg_quality))),
+            "still": bool(still),
+            "include_image": bool(include_image),
+            "ocr": bool(ocr),
+            "barcodes": bool(barcodes),
+            "stats": bool(stats),
+        }
+        crop_vals = {
+            "crop_x": crop_x,
+            "crop_y": crop_y,
+            "crop_w": crop_w,
+            "crop_h": crop_h,
+        }
+        if any(v is not None for v in crop_vals.values()):
+            for k, v in crop_vals.items():
+                if v is None:
+                    return error_result(
+                        ErrorCodes.INVALID_ARGUMENT,
+                        "crop_x, crop_y, crop_w, crop_h must all be set together",
+                    )
+                params[k] = float(v)
+        return await self.send_command(
+            device_id, "analyze", params=params, timeout=timeout, was_capture=True
+        )
 
     # ---- Streams ----
 

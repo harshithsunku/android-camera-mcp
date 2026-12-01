@@ -51,6 +51,10 @@ Workflow:
    camera_capture with those crop_* and max_dimension=1600. The phone crops
    before upload. zoom_ratio zooms the optics/digital FOV first; crop zooms
    further into the resulting frame.
+8. Prefer camera_analyze first when you need text, meter readings, labels or
+   barcodes: OCR and barcodes run on the phone and return JSON (boxes + text)
+   with no large image. Use the returned crop boxes with camera_capture.
+   stats.exposure / stats.focus tell you whether to enable torch or refocus.
 5. To watch a scene over time: camera_stream_start, then camera_stream_frame
    (pass after_sequence from the previous frame to get a newer one), then
    camera_stream_stop. A stream also stops by itself after duration_s, or when
@@ -346,6 +350,112 @@ def create_mcp_server(backend: Any) -> FastMCP:
                 crop_h=crop_h,
             ),
         )
+
+
+    @mcp.tool()
+    async def camera_analyze(
+        device_id: str,
+        max_dimension: int = 1280,
+        still: bool = False,
+        include_image: bool = False,
+        ocr: bool = True,
+        barcodes: bool = True,
+        stats: bool = True,
+        crop_x: Optional[float] = None,
+        crop_y: Optional[float] = None,
+        crop_w: Optional[float] = None,
+        crop_h: Optional[float] = None,
+    ) -> list:
+        """On-device scene analysis: OCR, barcodes and exposure/focus hints.
+
+        Runs entirely on the phone (ML Kit). By default returns structured text
+        only — no JPEG — so it is cheap to call often.
+        text_blocks / barcodes include normalized boxes (x,y,w,h in 0..1) you
+        can pass to camera_capture as crop_* to fetch a high-res ROI.
+        stats.exposure is dark|ok|bright; stats.focus is blurry|soft|sharp.
+        still=true forces a full still instead of a live preview frame.
+        include_image=true also returns the analyzed JPEG (larger payload).
+        """
+        t0 = time.monotonic()
+        try:
+            result = await backend.analyze(
+                device_id=device_id,
+                max_dimension=max_dimension,
+                still=still,
+                include_image=include_image,
+                ocr=ocr,
+                barcodes=barcodes,
+                stats=stats,
+                crop_x=crop_x,
+                crop_y=crop_y,
+                crop_w=crop_w,
+                crop_h=crop_h,
+            )
+        except Exception as e:
+            _trace("camera_analyze", device_id, t0, error=e)
+            return [TextContent(type="text", text=f"Analyze failed: {_gateway_error(e)}")]
+        _trace("camera_analyze", device_id, t0, result)
+        if not result.get("success"):
+            return [
+                TextContent(
+                    type="text",
+                    text=f"Analyze failed: {_err_text(result)}{_timing_text(result)}",
+                )
+            ]
+        data = result.get("data") or {}
+        summary = data.get("summary") or "(no summary)"
+        lines = [
+            f"Analyze {data.get('width')}x{data.get('height')} "
+            f"source={data.get('source')} box_space={data.get('box_space')} "
+            f"analyze_ms={data.get('analyze_ms')}{_timing_text(result)}",
+            summary,
+        ]
+        blocks = data.get("text_blocks") or []
+        if blocks:
+            lines.append("Text blocks (use x,y,w,h as crop_*):")
+            for b in blocks[:25]:
+                if not isinstance(b, dict):
+                    continue
+                lines.append(
+                    f"  [{b.get('x')},{b.get('y')} {b.get('w')}x{b.get('h')}] {b.get('text')}"
+                )
+        codes = data.get("barcodes") or []
+        if codes:
+            lines.append("Barcodes:")
+            for c in codes:
+                if not isinstance(c, dict):
+                    continue
+                lines.append(
+                    f"  {c.get('format')}: {c.get('text')} "
+                    f"box=({c.get('x')},{c.get('y')},{c.get('w')},{c.get('h')})"
+                )
+        st = data.get("stats") or {}
+        if st:
+            lines.append(
+                f"Stats: exposure={st.get('exposure')} focus={st.get('focus')} "
+                f"brightness={st.get('brightness')} contrast={st.get('contrast')} "
+                f"sharpness={st.get('sharpness')}"
+            )
+            for h in st.get("hints") or []:
+                lines.append(f"  hint: {h}")
+        lines.append(
+            "JSON: "
+            + json.dumps(
+                {
+                    "text": data.get("text"),
+                    "text_blocks": blocks,
+                    "barcodes": codes,
+                    "stats": st,
+                    "box_space": data.get("box_space"),
+                    "crop": data.get("crop"),
+                },
+                ensure_ascii=False,
+            )[:8000]
+        )
+        contents: List[Any] = [TextContent(type="text", text="\n".join(lines))]
+        if include_image and result.get("image"):
+            contents.extend(_image_contents(result, "Analyze frame")[1:])
+        return contents
 
     # ---- Streaming ----
 

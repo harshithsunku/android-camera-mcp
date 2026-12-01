@@ -165,6 +165,32 @@ class ApiServer:
             return encode_result(await gw.capture(**kwargs))
         if method == "status":
             return encode_result(await gw.status(str(params["device_id"])))
+        if method == "analyze":
+            analyze_kwargs = {
+                k: params[k]
+                for k in (
+                    "max_dimension",
+                    "jpeg_quality",
+                    "still",
+                    "include_image",
+                    "ocr",
+                    "barcodes",
+                    "stats",
+                    "crop_x",
+                    "crop_y",
+                    "crop_w",
+                    "crop_h",
+                    "timeout",
+                )
+                if params.get(k) is not None
+            }
+            if "timeout" in analyze_kwargs:
+                analyze_kwargs["timeout"] = min(
+                    float(analyze_kwargs["timeout"]), MAX_COMMAND_TIMEOUT_S
+                )
+            return encode_result(
+                await gw.analyze(str(params["device_id"]), **analyze_kwargs)
+            )
         if method == "preview":
             preview_kwargs = {
                 "max_dimension": int(params.get("max_dimension", 640)),

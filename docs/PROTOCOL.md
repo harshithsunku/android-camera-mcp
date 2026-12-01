@@ -353,3 +353,51 @@ image coordinates (the same orientation the AI sees in the returned JPEG):
   within that FOV.
 - Response `data.crop` echoes the applied rectangle when present.
 - Capabilities advertise `features: ["crop", ...]`.
+
+
+## On-device analyze
+
+Action `analyze` runs OCR, barcode scanning and simple image stats on the phone
+(ML Kit, offline). Default response is JSON only — no JPEG payload.
+
+```json
+{
+  "action": "analyze",
+  "params": {
+    "max_dimension": 1280,
+    "still": false,
+    "include_image": false,
+    "ocr": true,
+    "barcodes": true,
+    "stats": true,
+    "crop_x": 0.0, "crop_y": 0.0, "crop_w": 1.0, "crop_h": 1.0
+  }
+}
+```
+
+Response `data` (typical):
+
+```json
+{
+  "width": 1280, "height": 960, "analyze_ms": 180,
+  "source": "preview_frame",
+  "box_space": "full_frame",
+  "text": "3.300 V\nCH1",
+  "text_blocks": [
+    {"text": "3.300 V", "x": 0.12, "y": 0.40, "w": 0.30, "h": 0.10, "area": 0.03}
+  ],
+  "barcodes": [
+    {"text": "https://example.com", "format": "qr", "x": 0.6, "y": 0.6, "w": 0.25, "h": 0.25}
+  ],
+  "stats": {
+    "brightness": 0.42, "contrast": 0.18, "sharpness": 24.5,
+    "exposure": "ok", "focus": "sharp",
+    "hints": []
+  },
+  "summary": "text(2): 3.300 V | CH1 · stats: exposure=ok focus=sharp …"
+}
+```
+
+Boxes are normalized upright coordinates (same as `crop_*`). When
+`include_image=true`, a JPEG payload follows the response like capture.
+Capabilities advertise `features: ["analyze","ocr","barcode",…]`.

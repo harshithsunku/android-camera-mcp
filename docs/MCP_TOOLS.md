@@ -57,6 +57,24 @@ Fast low-resolution frame. Sources, in order:
 
 The text line reports `source=stream|preview_frame|capture`.
 
+## Analysis tools
+
+### `camera_analyze`
+On-device OCR + barcodes + exposure/focus stats (ML Kit, offline).
+
+Inputs: `device_id`, `max_dimension` (default 1280), `still` (default false =
+live frame), `include_image` (default false), `ocr` / `barcodes` / `stats`
+(default true), optional `crop_*`.
+
+Returns text with:
+- concatenated OCR text and per-block boxes (`x,y,w,h` for `camera_capture` crop)
+- barcodes with format and boxes
+- `stats.exposure` (`dark|ok|bright`) and `stats.focus` (`blurry|soft|sharp`) plus hints
+- a compact JSON blob for programmatic use
+
+Prefer this over `camera_capture` when you need a meter reading, label, or QR
+code — it avoids transferring a large image.
+
 ## Streaming tools
 
 Streaming is temporary and opt-in.

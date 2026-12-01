@@ -3,7 +3,9 @@ package com.androidcameramcp.agent.agent
 import android.content.Context
 import android.os.SystemClock
 import android.provider.Settings
+import android.graphics.BitmapFactory
 import com.androidcameramcp.agent.camera.CameraController
+import com.androidcameramcp.agent.vision.SceneAnalyzer
 import com.androidcameramcp.agent.camera.CameraOpException
 import com.androidcameramcp.agent.log.TraceLog
 import com.androidcameramcp.agent.transport.TcpClient
@@ -90,6 +92,7 @@ class AgentCore(
     private var tcp: TcpClient? = null
     private var heartbeatJob: Job? = null
     private var logUploadJob: Job? = null
+    private val sceneAnalyzer = SceneAnalyzer()
 
     private val streamer = FrameStreamer(
         scope = scope,
@@ -189,6 +192,9 @@ class AgentCore(
                     add("capture_presets")
                     add("log_upload")
                     add("crop")
+                    add("analyze")
+                    add("ocr")
+                    add("barcode")
                     if (camera.previewFramesAvailable) {
                         add("preview_frame")
                         add("stream")
@@ -416,6 +422,7 @@ class AgentCore(
             val was = streamer.stop("stopped by gateway", notify = false)
             Reply(JSONObject().put("stopped", was))
         }
+        "analyze" -> doAnalyze(params, timing)
         else -> throw CameraOpException("UNKNOWN_ACTION", "Unknown action: $action")
     }
 
@@ -465,6 +472,83 @@ class AgentCore(
             return Reply(meta, result, "AI capture")
         } finally {
             captureBusy.set(false)
+        }
+    }
+
+
+    /**
+     * On-device OCR / barcode / image-stats analysis.
+     * Uses a live preview frame by default (fast); set still=true for a full
+     * still capture before analysis. Optional crop_* limits the region first.
+     * Returns structured JSON only (no image) unless include_image=true.
+     */
+    private suspend fun doAnalyze(params: JSONObject, timing: Timing): Reply {
+        val maxDim = params.optInt("max_dimension", 1280).let {
+            if (it <= 0) 1280 else it.coerceIn(320, 2560)
+        }
+        val quality = params.optInt("quality", 85).coerceIn(1, 100)
+        val still = params.optBoolean("still", false)
+        val includeImage = params.optBoolean("include_image", false)
+        val ocr = params.optBoolean("ocr", true)
+        val barcodes = params.optBoolean("barcodes", true)
+        val stats = params.optBoolean("stats", true)
+        val crop = parseCrop(params)
+
+        val captured = withCamera(timing) {
+            if (still) {
+                camera.capture(quality, maxDim, maxDim, crop = crop)
+            } else {
+                try {
+                    camera.grabFrame(quality, maxDim, crop = crop)
+                } catch (e: CameraOpException) {
+                    // Fallback when live frames unavailable
+                    camera.capture(quality, maxDim, maxDim, crop = crop)
+                }
+            }
+        }
+        timing.captureMs = captured.captureMs
+
+        val t1 = SystemClock.elapsedRealtime()
+        val bitmap = BitmapFactory.decodeByteArray(captured.jpeg, 0, captured.jpeg.size)
+            ?: throw CameraOpException("CAPTURE_FAILED", "Could not decode frame for analysis")
+        val analysis = try {
+            sceneAnalyzer.analyze(
+                bitmap,
+                SceneAnalyzer.Options(ocr = ocr, barcodes = barcodes, stats = stats),
+            )
+        } finally {
+            bitmap.recycle()
+        }
+        timing.encodeMs = SystemClock.elapsedRealtime() - t1
+
+        analysis.put("camera_id", captured.cameraId ?: JSONObject.NULL)
+        analysis.put("source", if (still) "still" else "preview_frame")
+        captured.crop?.let { c ->
+            analysis.put(
+                "crop",
+                JSONObject()
+                    .put("x", c.x.toDouble())
+                    .put("y", c.y.toDouble())
+                    .put("w", c.w.toDouble())
+                    .put("h", c.h.toDouble()),
+            )
+        }
+        // Bounding boxes are relative to the analyzed image (already cropped).
+        // Tell the AI how to map back if it wants a full-frame crop next.
+        analysis.put(
+            "box_space",
+            if (captured.crop != null) "within_crop" else "full_frame",
+        )
+
+        return if (includeImage) {
+            analysis.put("mime_type", "image/jpeg")
+            analysis.put("width", captured.width)
+            analysis.put("height", captured.height)
+            analysis.put("bytes", captured.jpeg.size)
+            analysis.put("payload_follows", true)
+            Reply(analysis, captured, "AI analyze")
+        } else {
+            Reply(analysis)
         }
     }
 
