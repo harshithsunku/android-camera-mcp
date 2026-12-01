@@ -104,7 +104,12 @@ class MainActivity : AppCompatActivity() {
 
         binding.toolbar.subtitle = "v" + appVersion()
         prefs.getString(PREF_HOST, null)?.let { binding.editHost.setText(it) }
-        binding.editPort.setText(prefs.getInt(PREF_PORT, CameraAgentService.DEFAULT_PORT).toString())
+        val savedPort = try {
+            prefs.getInt(PREF_PORT, CameraAgentService.DEFAULT_PORT)
+        } catch (_: ClassCastException) {
+            prefs.getString(PREF_PORT, null)?.toIntOrNull() ?: CameraAgentService.DEFAULT_PORT
+        }
+        binding.editPort.setText(savedPort.toString())
 
         binding.btnConnect.setOnClickListener { connect() }
         binding.btnDiscover.setOnClickListener { discoverGateway() }
@@ -423,7 +428,7 @@ class MainActivity : AppCompatActivity() {
             healthReadAt = now
             healthText = try {
                 DeviceHealth.summary(this)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 ""
             }
         }

@@ -61,7 +61,7 @@ object TraceLog {
         DateTimeFormatter.ofPattern("HH:mm:ss.SSS").withZone(ZoneId.systemDefault())
     val FULL_TIME: DateTimeFormatter =
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS").withZone(ZoneId.systemDefault())
-    private val REQUEST_ID = Regex("""\[(req-[0-9a-f]{6,})]""")
+    private val REQUEST_ID = Regex("""\[(req-[0-9a-f]{6,})\]""")
 
     private val lock = Any()
     private val ring = ArrayDeque<Entry>(MAX_ENTRIES)
@@ -85,7 +85,12 @@ object TraceLog {
     fun init(context: Context) {
         val d = File(context.filesDir, "logs").apply { mkdirs() }
         dir = d
-        store = LogStore(context.applicationContext)
+        store = try {
+            LogStore(context.applicationContext)
+        } catch (e: Throwable) {
+            Log.e(LOGCAT_PREFIX + "TraceLog", "LogStore init failed", e)
+            null
+        }
         io.execute {
             importCrash(d)
             try {
