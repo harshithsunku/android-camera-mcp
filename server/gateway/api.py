@@ -47,6 +47,10 @@ _CAPTURE_KEYS = {
     "focus_mode",
     "exposure_compensation",
     "preset",
+    "crop_x",
+    "crop_y",
+    "crop_w",
+    "crop_h",
     "timeout",
 }
 
@@ -162,13 +166,16 @@ class ApiServer:
         if method == "status":
             return encode_result(await gw.status(str(params["device_id"])))
         if method == "preview":
+            preview_kwargs = {
+                "max_dimension": int(params.get("max_dimension", 640)),
+                "jpeg_quality": int(params.get("jpeg_quality", 70)),
+                "timeout": min(float(params.get("timeout", 15.0)), MAX_COMMAND_TIMEOUT_S),
+            }
+            for k in ("crop_x", "crop_y", "crop_w", "crop_h"):
+                if params.get(k) is not None:
+                    preview_kwargs[k] = float(params[k])
             return encode_result(
-                await gw.preview(
-                    str(params["device_id"]),
-                    max_dimension=int(params.get("max_dimension", 640)),
-                    jpeg_quality=int(params.get("jpeg_quality", 70)),
-                    timeout=min(float(params.get("timeout", 15.0)), MAX_COMMAND_TIMEOUT_S),
-                )
+                await gw.preview(str(params["device_id"]), **preview_kwargs)
             )
         if method == "stream_start":
             kwargs = {

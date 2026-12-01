@@ -662,6 +662,10 @@ class GatewayServer:
         focus_mode: Optional[str] = None,
         exposure_compensation: Optional[int] = None,
         preset: Optional[str] = None,
+        crop_x: Optional[float] = None,
+        crop_y: Optional[float] = None,
+        crop_w: Optional[float] = None,
+        crop_h: Optional[float] = None,
         timeout: float = 45.0,
     ) -> Dict[str, Any]:
         """Capture a still. width/height/max_dimension are an upper bound; the
@@ -669,6 +673,10 @@ class GatewayServer:
 
         preset: optional named profile applied on the phone before explicit
         params (general | document | macro | low_light). Explicit args win.
+
+        crop_*: optional normalized ROI (0..1, upright coords). Cropped on the
+        phone before JPEG encode so only the region is transferred. When set,
+        max_dimension applies to the cropped region.
         """
         params: Dict[str, Any] = {"quality": max(1, min(100, int(jpeg_quality)))}
         for name, value in (("width", width), ("height", height)):
@@ -698,6 +706,20 @@ class GatewayServer:
             params["exposure_compensation"] = int(exposure_compensation)
         if preset is not None and str(preset).strip():
             params["preset"] = str(preset).strip().lower()
+        crop_vals = {
+            "crop_x": crop_x,
+            "crop_y": crop_y,
+            "crop_w": crop_w,
+            "crop_h": crop_h,
+        }
+        if any(v is not None for v in crop_vals.values()):
+            for k, v in crop_vals.items():
+                if v is None:
+                    return error_result(
+                        ErrorCodes.INVALID_ARGUMENT,
+                        "crop_x, crop_y, crop_w, crop_h must all be set together",
+                    )
+                params[k] = float(v)
 
         return await self.send_command(
             device_id, "capture", params=params, timeout=timeout, was_capture=True
@@ -708,33 +730,55 @@ class GatewayServer:
         device_id: str,
         max_dimension: int = 640,
         jpeg_quality: int = 70,
+        crop_x: Optional[float] = None,
+        crop_y: Optional[float] = None,
+        crop_w: Optional[float] = None,
+        crop_h: Optional[float] = None,
         timeout: float = 15.0,
     ) -> Dict[str, Any]:
         """Fast low-resolution frame.
 
-        1. A fresh frame from an active stream (no camera work at all).
+        1. A fresh frame from an active stream (no camera work at all) when no crop.
         2. A frame from the phone's live analysis pipeline (no shutter, ~100 ms).
         3. Fallback for older apps / unsupported cameras: a small still capture.
         """
         max_dimension = int(streams.clamp(int(max_dimension), 160, 1280))
         quality = max(1, min(100, int(jpeg_quality)))
+        crop_params: Dict[str, float] = {}
+        crop_vals = {
+            "crop_x": crop_x,
+            "crop_y": crop_y,
+            "crop_w": crop_w,
+            "crop_h": crop_h,
+        }
+        if any(v is not None for v in crop_vals.values()):
+            for k, v in crop_vals.items():
+                if v is None:
+                    return error_result(
+                        ErrorCodes.INVALID_ARGUMENT,
+                        "crop_x, crop_y, crop_w, crop_h must all be set together",
+                    )
+                crop_params[k] = float(v)
 
-        st = self._streams.get(device_id)
-        if st is not None and st.latest is not None:
-            if time.monotonic() - st.latest.received_at <= PREVIEW_FROM_STREAM_MAX_AGE_S:
-                st.last_fetch_at = time.monotonic()
-                result = st.frame_result(st.latest)
-                result["data"]["source"] = "stream"
-                result["timing"] = {"total_ms": 0, "queue_ms": 0}
-                return result
+        # Stream cache is full-frame; skip it when a crop is requested.
+        if not crop_params:
+            st = self._streams.get(device_id)
+            if st is not None and st.latest is not None:
+                if time.monotonic() - st.latest.received_at <= PREVIEW_FROM_STREAM_MAX_AGE_S:
+                    st.last_fetch_at = time.monotonic()
+                    result = st.frame_result(st.latest)
+                    result["data"]["source"] = "stream"
+                    result["timing"] = {"total_ms": 0, "queue_ms": 0}
+                    return result
 
         dev = await self.registry.get(device_id)
         features = (dev.capabilities.get("features") if dev else None) or []
         if "preview_frame" in features:
+            params = {"max_dimension": max_dimension, "quality": quality, **crop_params}
             result = await self.send_command(
                 device_id,
                 "preview_frame",
-                params={"max_dimension": max_dimension, "quality": quality},
+                params=params,
                 timeout=timeout,
             )
             code = (result.get("error") or {}).get("code")
@@ -748,7 +792,14 @@ class GatewayServer:
             logger.info("preview_frame unavailable on %s (%s); using capture", device_id, code)
 
         result = await self.capture(
-            device_id, max_dimension=max_dimension, jpeg_quality=quality, timeout=timeout + 10
+            device_id,
+            max_dimension=max_dimension,
+            jpeg_quality=quality,
+            crop_x=crop_x,
+            crop_y=crop_y,
+            crop_w=crop_w,
+            crop_h=crop_h,
+            timeout=timeout + 10,
         )
         if result.get("success") and isinstance(result.get("data"), dict):
             result["data"].setdefault("source", "capture")

@@ -188,6 +188,7 @@ class AgentCore(
                     add("timing")
                     add("capture_presets")
                     add("log_upload")
+                    add("crop")
                     if (camera.previewFramesAvailable) {
                         add("preview_frame")
                         add("stream")
@@ -358,7 +359,8 @@ class AgentCore(
         "preview_frame" -> {
             val maxDim = params.optInt("max_dimension", 640).coerceIn(160, 1280)
             val quality = params.optInt("quality", 70).coerceIn(1, 100)
-            val r = withCamera(timing) { camera.grabFrame(quality, maxDim) }
+            val crop = parseCrop(params)
+            val r = withCamera(timing) { camera.grabFrame(quality, maxDim, crop = crop) }
             timing.captureMs = r.captureMs
             timing.encodeMs = r.encodeMs
             Reply(imageMeta(r), r, "AI preview")
@@ -453,7 +455,7 @@ class AgentCore(
                 if (effective.has("exposure_compensation")) {
                     camera.setExposure(effective.getInt("exposure_compensation"))
                 }
-                camera.capture(quality, maxW, maxH)
+                camera.capture(quality, maxW, maxH, crop = parseCrop(effective))
             }
             timing.captureMs = result.captureMs
             timing.encodeMs = result.encodeMs
@@ -531,6 +533,50 @@ class AgentCore(
         put("camera_id", r.cameraId ?: JSONObject.NULL)
         put("bytes", r.jpeg.size)
         put("payload_follows", true)
+        r.crop?.let { c ->
+            put(
+                "crop",
+                JSONObject()
+                    .put("x", c.x.toDouble())
+                    .put("y", c.y.toDouble())
+                    .put("w", c.w.toDouble())
+                    .put("h", c.h.toDouble()),
+            )
+        }
+    }
+
+    /**
+     * Parse optional on-device crop. Accepts either nested object
+     * `crop: {x,y,w,h}` or flat `crop_x/crop_y/crop_w/crop_h`.
+     * Values are normalized 0..1 in upright image coordinates (same as the
+     * preview the AI already saw). Applied on the phone before JPEG encode.
+     */
+    private fun parseCrop(params: JSONObject): CameraController.CropRect? {
+        val nested = params.optJSONObject("crop")
+        val x: Double
+        val y: Double
+        val w: Double
+        val h: Double
+        if (nested != null) {
+            if (!nested.has("x") || !nested.has("y") || !nested.has("w") || !nested.has("h")) {
+                throw invalid("crop requires x, y, w, h (normalized 0..1)")
+            }
+            x = nested.getDouble("x")
+            y = nested.getDouble("y")
+            w = nested.getDouble("w")
+            h = nested.getDouble("h")
+        } else if (params.has("crop_x") || params.has("crop_y") || params.has("crop_w") || params.has("crop_h")) {
+            x = params.optDouble("crop_x", 0.0)
+            y = params.optDouble("crop_y", 0.0)
+            w = params.optDouble("crop_w", 1.0)
+            h = params.optDouble("crop_h", 1.0)
+        } else {
+            return null
+        }
+        if (w <= 0 || h <= 0) throw invalid("crop w/h must be positive")
+        if (x < 0 || y < 0 || x >= 1 || y >= 1) throw invalid("crop x/y must be in [0,1)")
+        if (w > 1 || h > 1) throw invalid("crop w/h must be <= 1")
+        return CameraController.CropRect(x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat())
     }
 
     private fun statusJson() = JSONObject().apply {

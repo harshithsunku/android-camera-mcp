@@ -41,6 +41,9 @@ Inputs:
 - `zoom_ratio`, `torch`, `flash_mode` (`off|auto|on`)
 - `focus_mode` (`auto|continuous`), `exposure_compensation`
 - `preset` (`general|document|macro|low_light`): phone-side profile; explicit args win
+- `crop_x`, `crop_y`, `crop_w`, `crop_h` (0..1, upright): ROI cropped **on the phone** before upload; `max_dimension` then applies to that ROI
+
+Recommended framing workflow: `camera_preview` → pick ROI → `camera_capture(crop_*=..., max_dimension=1600)` (optionally with `zoom_ratio`).
 
 Returns a text line with size, camera id and timing, plus the image.
 

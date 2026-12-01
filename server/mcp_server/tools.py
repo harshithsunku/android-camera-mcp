@@ -46,7 +46,11 @@ Workflow:
    early waits for the ~1.5 s cooldown, so you never need to retry for pacing.
    RATE_LIMITED only means several calls are already queued: wait for them.
 4. camera_preview gives a fast low-resolution frame for framing checks.
-   camera_capture gives a full-quality still.
+   camera_capture gives a full-quality still. To inspect a region without
+   transferring a huge image: preview → choose crop_x/y/w/h (0..1) →
+   camera_capture with those crop_* and max_dimension=1600. The phone crops
+   before upload. zoom_ratio zooms the optics/digital FOV first; crop zooms
+   further into the resulting frame.
 5. To watch a scene over time: camera_stream_start, then camera_stream_frame
    (pass after_sequence from the previous frame to get a newer one), then
    camera_stream_stop. A stream also stops by itself after duration_s, or when
@@ -263,8 +267,12 @@ def create_mcp_server(backend: Any) -> FastMCP:
         focus_mode: Optional[str] = None,
         exposure_compensation: Optional[int] = None,
         preset: Optional[str] = None,
+        crop_x: Optional[float] = None,
+        crop_y: Optional[float] = None,
+        crop_w: Optional[float] = None,
+        crop_h: Optional[float] = None,
     ) -> list:
-        """Capture a full-quality JPEG still and return it.
+        """Capture a JPEG still, optionally cropped on the phone, and return it.
 
         Calls are queued per phone; a capture within ~1.5 s of the previous
         one waits for the cooldown automatically.
@@ -278,6 +286,11 @@ def create_mcp_server(backend: Any) -> FastMCP:
         exposure_compensation: integer EV steps within the camera's range
         preset: optional profile applied on the phone before explicit params —
           general | document | macro | low_light. Explicit args always win.
+        crop_x/y/w/h: normalized ROI in upright image coords (0..1). Cropped
+        on the phone before transfer — only the region is sent. When set,
+        max_dimension applies to the cropped region. Typical workflow:
+        camera_preview → decide ROI → camera_capture(crop_*, max_dimension=1600).
+        Combine with zoom_ratio for optical/digital zoom into the scene first.
         """
         return await _image_call(
             "camera_capture",
@@ -296,23 +309,41 @@ def create_mcp_server(backend: Any) -> FastMCP:
                 focus_mode=focus_mode,
                 exposure_compensation=exposure_compensation,
                 preset=preset,
+                crop_x=crop_x,
+                crop_y=crop_y,
+                crop_w=crop_w,
+                crop_h=crop_h,
             ),
         )
 
     @mcp.tool()
     async def camera_preview(
-        device_id: str, max_dimension: int = PREVIEW_MAX_DIMENSION, jpeg_quality: int = 70
+        device_id: str,
+        max_dimension: int = PREVIEW_MAX_DIMENSION,
+        jpeg_quality: int = 70,
+        crop_x: Optional[float] = None,
+        crop_y: Optional[float] = None,
+        crop_w: Optional[float] = None,
+        crop_h: Optional[float] = None,
     ) -> list:
         """Fast low-resolution frame (default 640 px long edge) to check framing
         before a full capture. Taken from the live camera feed without the
         still-capture sequence, so it is much faster than camera_capture.
-        max_dimension: 160-1280."""
+        max_dimension: 160-1280.
+        crop_*: optional normalized ROI cropped on the phone (same coords as
+        camera_capture) — useful to verify a region before a high-res crop."""
         return await _image_call(
             "camera_preview",
             device_id,
             "Preview",
             backend.preview(
-                device_id=device_id, max_dimension=max_dimension, jpeg_quality=jpeg_quality
+                device_id=device_id,
+                max_dimension=max_dimension,
+                jpeg_quality=jpeg_quality,
+                crop_x=crop_x,
+                crop_y=crop_y,
+                crop_w=crop_w,
+                crop_h=crop_h,
             ),
         )
 

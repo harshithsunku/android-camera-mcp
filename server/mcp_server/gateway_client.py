@@ -127,15 +127,20 @@ class GatewayClient:
         max_dimension: int = 640,
         jpeg_quality: int = 70,
         timeout: float = 15.0,
+        **kwargs: Any,
     ) -> Dict[str, Any]:
+        params = {
+            "device_id": device_id,
+            "max_dimension": max_dimension,
+            "jpeg_quality": jpeg_quality,
+            "timeout": timeout,
+        }
+        for k, v in kwargs.items():
+            if v is not None:
+                params[k] = v
         result = await self._call(
             "preview",
-            {
-                "device_id": device_id,
-                "max_dimension": max_dimension,
-                "jpeg_quality": jpeg_quality,
-                "timeout": timeout,
-            },
+            params,
             # preview may fall back to a capture with timeout + 10s
             timeout=timeout + 10.0 + _TIMEOUT_MARGIN_S,
         )

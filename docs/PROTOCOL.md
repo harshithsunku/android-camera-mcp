@@ -321,3 +321,35 @@ defaults first; any explicit param in the same command overrides them.
 Unknown presets are ignored. The response `data` may include the applied
 `preset` name. Capabilities advertise `features: ["capture_presets", …]` and
 `capture_presets: ["general","document","macro","low_light"]`.
+
+
+## On-device crop (ROI)
+
+`capture` and `preview_frame` accept an optional normalized crop in **upright**
+image coordinates (the same orientation the AI sees in the returned JPEG):
+
+```json
+{
+  "action": "capture",
+  "params": {
+    "quality": 90,
+    "max_dimension": 1600,
+    "zoom_ratio": 2.0,
+    "crop_x": 0.25,
+    "crop_y": 0.25,
+    "crop_w": 0.5,
+    "crop_h": 0.5
+  }
+}
+```
+
+- Values are fractions of the full upright frame (0..1).
+- Crop is applied **on the phone** after capture/rotate and **before** JPEG
+  encode and transfer, so only the region crosses the network.
+- When crop is set, `max_dimension` applies to the **cropped** region (not the
+  full sensor), which lets the AI pull detail from a ROI without a multi‑MB
+  full-frame download.
+- `zoom_ratio` (optical/digital) changes the FOV first; crop further selects
+  within that FOV.
+- Response `data.crop` echoes the applied rectangle when present.
+- Capabilities advertise `features: ["crop", ...]`.

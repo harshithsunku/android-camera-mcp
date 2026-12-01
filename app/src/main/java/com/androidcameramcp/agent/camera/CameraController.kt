@@ -146,6 +146,26 @@ class CameraController(
     /** True when the active camera delivers live frames (preview_frame / stream). */
     val previewFramesAvailable: Boolean get() = imageAnalysis != null
 
+    /**
+     * Normalized crop rectangle in upright image coordinates (0..1).
+     * x/y = top-left; w/h = size. Applied on-device before JPEG encode so the
+     * gateway only receives the region of interest.
+     */
+    data class CropRect(
+        val x: Float,
+        val y: Float,
+        val w: Float,
+        val h: Float,
+    ) {
+        fun clamped(): CropRect {
+            val cx = x.coerceIn(0f, 0.99f)
+            val cy = y.coerceIn(0f, 0.99f)
+            val cw = w.coerceIn(0.02f, 1f - cx)
+            val ch = h.coerceIn(0.02f, 1f - cy)
+            return CropRect(cx, cy, cw, ch)
+        }
+    }
+
     data class CaptureResult(
         val jpeg: ByteArray,
         val width: Int,
@@ -153,6 +173,8 @@ class CameraController(
         val cameraId: String?,
         val captureMs: Long = 0,
         val encodeMs: Long = 0,
+        /** Applied crop in upright normalized coords, if any. */
+        val crop: CropRect? = null,
     )
 
     private val analyzer = ImageAnalysis.Analyzer { image ->
@@ -578,7 +600,7 @@ class CameraController(
      * is dropped so the next command reopens the camera instead of hanging.
      */
     @OptIn(ExperimentalCoroutinesApi::class)
-    suspend fun capture(quality: Int, maxWidth: Int?, maxHeight: Int?): CaptureResult {
+    suspend fun capture(quality: Int, maxWidth: Int?, maxHeight: Int?, crop: CropRect? = null): CaptureResult {
         val ic = imageCapture ?: throw CameraOpException(CAMERA_UNAVAILABLE, "Camera is not open")
         ic.targetRotation = targetRotation
         val cameraId = activeCameraId
@@ -634,7 +656,7 @@ class CameraController(
         val t1 = SystemClock.elapsedRealtime()
         val result = withContext(Dispatchers.Default) {
             try {
-                encode(image, quality.coerceIn(1, 100), maxWidth, maxHeight, cameraId)
+                encode(image, quality.coerceIn(1, 100), maxWidth, maxHeight, cameraId, crop)
             } finally {
                 image.close()
             }
@@ -646,7 +668,7 @@ class CameraController(
      * One frame from the live analysis stream: no shutter sequence, so it is
      * much faster than [capture]. Quality is lower (video pipeline, ~1 MP).
      */
-    suspend fun grabFrame(quality: Int, maxDimension: Int, timeoutMs: Long = FRAME_TIMEOUT_MS): CaptureResult {
+    suspend fun grabFrame(quality: Int, maxDimension: Int, timeoutMs: Long = FRAME_TIMEOUT_MS, crop: CropRect? = null): CaptureResult {
         if (imageAnalysis == null) {
             throw CameraOpException(
                 UNSUPPORTED_CONTROL,
@@ -657,7 +679,7 @@ class CameraController(
         val deferred = CompletableDeferred<CaptureResult>()
         val handler: (ImageProxy) -> Unit = { img ->
             try {
-                deferred.complete(encodeFrame(img, quality, maxDimension, activeCameraId))
+                deferred.complete(encodeFrame(img, quality, maxDimension, activeCameraId, crop))
             } catch (t: Throwable) {
                 deferred.completeExceptionally(
                     t as? CameraOpException
@@ -679,28 +701,64 @@ class CameraController(
     }
 
     /** Encode an analysis frame as an upright JPEG. Call on the analysis thread. */
-    fun encodeFrame(image: ImageProxy, quality: Int, maxDimension: Int, cameraId: String?): CaptureResult {
+    fun encodeFrame(
+        image: ImageProxy,
+        quality: Int,
+        maxDimension: Int,
+        cameraId: String?,
+        crop: CropRect? = null,
+    ): CaptureResult {
         val t0 = SystemClock.elapsedRealtime()
         val src = image.toBitmap()
         val rotation = image.imageInfo.rotationDegrees
-        val longEdge = max(src.width, src.height)
-        val scale = min(1f, maxDimension.toFloat() / longEdge)
         val matrix = Matrix().apply {
-            if (scale < 1f) postScale(scale, scale)
             if (rotation != 0) postRotate(rotation.toFloat())
         }
-        val out = if (matrix.isIdentity) src else Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+        var upright = if (matrix.isIdentity) src else Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
         try {
-            val baos = ByteArrayOutputStream(64 * 1024)
-            out.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(1, 100), baos)
-            return CaptureResult(
-                baos.toByteArray(), out.width, out.height, cameraId,
-                encodeMs = SystemClock.elapsedRealtime() - t0,
-            )
+            val applied = crop?.clamped()
+            if (applied != null) {
+                val cropped = cropBitmap(upright, applied)
+                if (upright !== src) upright.recycle()
+                upright = cropped
+            }
+            val longEdge = max(upright.width, upright.height)
+            val scale = min(1f, maxDimension.toFloat() / longEdge)
+            val out = if (scale >= 1f) {
+                upright
+            } else {
+                Bitmap.createScaledBitmap(
+                    upright,
+                    max(1, (upright.width * scale).toInt()),
+                    max(1, (upright.height * scale).toInt()),
+                    true,
+                )
+            }
+            try {
+                val baos = ByteArrayOutputStream(64 * 1024)
+                out.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(1, 100), baos)
+                return CaptureResult(
+                    baos.toByteArray(), out.width, out.height, cameraId,
+                    encodeMs = SystemClock.elapsedRealtime() - t0,
+                    crop = applied,
+                )
+            } finally {
+                if (out !== upright) out.recycle()
+            }
         } finally {
-            if (out !== src) out.recycle()
+            if (upright !== src) upright.recycle()
             src.recycle()
         }
+    }
+
+    /** Crop [src] using normalized upright coords. Caller owns recycling of the result. */
+    private fun cropBitmap(src: Bitmap, crop: CropRect): Bitmap {
+        val c = crop.clamped()
+        val left = (c.x * src.width).toInt().coerceIn(0, src.width - 1)
+        val top = (c.y * src.height).toInt().coerceIn(0, src.height - 1)
+        val width = (c.w * src.width).toInt().coerceIn(1, src.width - left)
+        val height = (c.h * src.height).toInt().coerceIn(1, src.height - top)
+        return Bitmap.createBitmap(src, left, top, width, height)
     }
 
     private fun encode(
@@ -709,6 +767,7 @@ class CameraController(
         maxWidth: Int?,
         maxHeight: Int?,
         cameraId: String?,
+        crop: CropRect? = null,
     ): CaptureResult {
         if (image.format != ImageFormat.JPEG || image.planes.isEmpty()) {
             throw CameraOpException(CAPTURE_FAILED, "Unexpected image format ${image.format}")
@@ -724,37 +783,47 @@ class CameraController(
         if (srcW <= 0 || srcH <= 0) throw CameraOpException(CAPTURE_FAILED, "Camera returned an unreadable JPEG")
 
         val rotation = image.imageInfo.rotationDegrees
+        val appliedCrop = crop?.clamped()
         val swap = rotation % 180 != 0
         val uprightW = if (swap) srcH else srcW
         val uprightH = if (swap) srcW else srcH
+
+        // When cropping, max_dimension applies to the *cropped* region so the
+        // AI can zoom into a ROI without downloading the full sensor image.
+        val cropW = if (appliedCrop != null) max(1, (uprightW * appliedCrop.w).roundToInt()) else uprightW
+        val cropH = if (appliedCrop != null) max(1, (uprightH * appliedCrop.h).roundToInt()) else uprightH
         val scale = minOf(
             1.0,
-            maxWidth?.let { it.toDouble() / uprightW } ?: 1.0,
-            maxHeight?.let { it.toDouble() / uprightH } ?: 1.0,
+            maxWidth?.let { it.toDouble() / cropW } ?: 1.0,
+            maxHeight?.let { it.toDouble() / cropH } ?: 1.0,
         )
-        if (scale >= 1.0 && rotation == 0 && quality >= 95) {
+        if (scale >= 1.0 && rotation == 0 && quality >= 95 && appliedCrop == null) {
             return CaptureResult(bytes, uprightW, uprightH, cameraId)
         }
 
-        // Target size in sensor (unrotated) orientation.
-        val targetW = max(1, (srcW * scale).roundToInt())
-        val targetH = max(1, (srcH * scale).roundToInt())
+        // Decode at a resolution that still has enough pixels for the crop+scale.
+        // target is in sensor orientation before rotation.
+        val targetUprightW = max(1, (cropW * scale).roundToInt())
+        val targetUprightH = max(1, (cropH * scale).roundToInt())
+        // Need enough source pixels so that after crop we still have target size.
+        val needW = if (appliedCrop != null) max(1, (targetUprightW / appliedCrop.w).roundToInt()) else targetUprightW
+        val needH = if (appliedCrop != null) max(1, (targetUprightH / appliedCrop.h).roundToInt()) else targetUprightH
+        val needSrcW = if (swap) needH else needW
+        val needSrcH = if (swap) needW else needH
         var sample = 1
-        while (srcW / (sample * 2) >= targetW && srcH / (sample * 2) >= targetH) sample *= 2
+        while (srcW / (sample * 2) >= needSrcW && srcH / (sample * 2) >= needSrcH) sample *= 2
 
-        // Full-size pictures need two large bitmaps (decoded + rotated). On a
-        // low-memory phone retry with a coarser sample instead of crashing.
         repeat(3) { attempt ->
             val s = sample shl attempt
             try {
-                return transform(bytes, s, targetW, targetH, rotation, quality, cameraId)
+                return transform(bytes, s, targetUprightW, targetUprightH, rotation, quality, cameraId, appliedCrop)
             } catch (e: OutOfMemoryError) {
                 TraceLog.w(tag, "Out of memory processing ${srcW}x$srcH (sample $s); retrying smaller")
             }
         }
         throw CameraOpException(
             CAPTURE_FAILED,
-            "Not enough memory to process a ${srcW}x$srcH picture; use a smaller max_dimension",
+            "Not enough memory to process a ${srcW}x$srcH picture; use a smaller max_dimension or tighter crop",
         )
     }
 
@@ -766,28 +835,49 @@ class CameraController(
         rotation: Int,
         quality: Int,
         cameraId: String?,
+        crop: CropRect?,
     ): CaptureResult {
         val decoded = BitmapFactory.decodeByteArray(
             bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample },
         ) ?: throw CameraOpException(CAPTURE_FAILED, "Could not decode JPEG")
         try {
-            val sx = min(1f, targetW.toFloat() / decoded.width)
-            val sy = min(1f, targetH.toFloat() / decoded.height)
-            val matrix = Matrix().apply {
-                if (sx < 1f || sy < 1f) postScale(sx, sy)
-                if (rotation != 0) postRotate(rotation.toFloat())
-            }
-            val out = if (matrix.isIdentity) {
+            // Rotate upright first so crop coords match what the AI saw in preview.
+            val rotated = if (rotation == 0) {
                 decoded
             } else {
-                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+                val m = Matrix().apply { postRotate(rotation.toFloat()) }
+                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
             }
             try {
-                val baos = ByteArrayOutputStream()
-                out.compress(Bitmap.CompressFormat.JPEG, quality, baos)
-                return CaptureResult(baos.toByteArray(), out.width, out.height, cameraId)
+                val cropped = if (crop != null) cropBitmap(rotated, crop) else rotated
+                try {
+                    val sx = min(1f, targetW.toFloat() / cropped.width)
+                    val sy = min(1f, targetH.toFloat() / cropped.height)
+                    val scale = min(sx, sy)
+                    val out = if (scale >= 1f) {
+                        cropped
+                    } else {
+                        Bitmap.createScaledBitmap(
+                            cropped,
+                            max(1, (cropped.width * scale).toInt()),
+                            max(1, (cropped.height * scale).toInt()),
+                            true,
+                        )
+                    }
+                    try {
+                        val baos = ByteArrayOutputStream()
+                        out.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                        return CaptureResult(
+                            baos.toByteArray(), out.width, out.height, cameraId, crop = crop,
+                        )
+                    } finally {
+                        if (out !== cropped) out.recycle()
+                    }
+                } finally {
+                    if (cropped !== rotated) cropped.recycle()
+                }
             } finally {
-                if (out !== decoded) out.recycle()
+                if (rotated !== decoded) rotated.recycle()
             }
         } finally {
             decoded.recycle()
