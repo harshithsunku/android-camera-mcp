@@ -38,6 +38,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.androidcameramcp.agent.R
 import com.androidcameramcp.agent.agent.DeviceHealth
 import com.androidcameramcp.agent.databinding.ActivityMainBinding
+import com.androidcameramcp.agent.discovery.GatewayDiscovery
 import com.androidcameramcp.agent.log.TraceLog
 import com.androidcameramcp.agent.service.CameraAgentService
 import com.androidcameramcp.agent.service.CameraAgentService.Phase
@@ -106,6 +107,7 @@ class MainActivity : AppCompatActivity() {
         binding.editPort.setText(prefs.getInt(PREF_PORT, CameraAgentService.DEFAULT_PORT).toString())
 
         binding.btnConnect.setOnClickListener { connect() }
+        binding.btnDiscover.setOnClickListener { discoverGateway() }
         binding.btnDisconnect.setOnClickListener { disconnect() }
         binding.btnCapture.setOnClickListener { testCapture() }
         binding.btnBattery.setOnClickListener { openBatterySettings() }
@@ -194,6 +196,48 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ---- Actions ----
+
+    private fun discoverGateway() {
+        if (lastStatus.running) {
+            Toast.makeText(this, "Disconnect first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        binding.btnDiscover.isEnabled = false
+        binding.btnDiscover.text = getString(R.string.discovering)
+        lifecycleScope.launch {
+            try {
+                val found = withContext(Dispatchers.IO) {
+                    GatewayDiscovery(this@MainActivity).discover(4_000L)
+                }
+                if (found.isEmpty()) {
+                    Toast.makeText(this@MainActivity, R.string.discover_none, Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                if (found.size == 1) {
+                    val g = found[0]
+                    binding.editHost.setText(g.host)
+                    binding.editPort.setText(g.port.toString())
+                    Toast.makeText(this@MainActivity, "${g.name} @ ${g.host}:${g.port}", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                val labels = found.map { "${it.name}  ${it.host}:${it.port}" }.toTypedArray()
+                MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle(R.string.discover_pick)
+                    .setItems(labels) { _, which ->
+                        val g = found[which]
+                        binding.editHost.setText(g.host)
+                        binding.editPort.setText(g.port.toString())
+                    }
+                    .show()
+            } catch (e: Exception) {
+                TraceLog.w(TAG, "Discover failed: ${e.message}")
+                Toast.makeText(this@MainActivity, R.string.discover_none, Toast.LENGTH_LONG).show()
+            } finally {
+                binding.btnDiscover.isEnabled = !lastStatus.running
+                binding.btnDiscover.setText(R.string.discover)
+            }
+        }
+    }
 
     private fun connect() {
         val host = binding.editHost.text?.toString()?.trim().orEmpty()
@@ -353,6 +397,7 @@ class MainActivity : AppCompatActivity() {
         if (status.cameras.isNotEmpty()) binding.txtCaps.text = status.cameras
 
         binding.btnConnect.isEnabled = !status.running
+        binding.btnDiscover.isEnabled = !status.running
         binding.btnDisconnect.isEnabled = status.running
         binding.editHost.isEnabled = !status.running
         binding.editPort.isEnabled = !status.running

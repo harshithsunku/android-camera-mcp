@@ -46,6 +46,7 @@ _CAPTURE_KEYS = {
     "flash_mode",
     "focus_mode",
     "exposure_compensation",
+    "preset",
     "timeout",
 }
 

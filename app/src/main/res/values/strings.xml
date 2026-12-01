@@ -29,8 +29,12 @@
     <string name="gateway_title">Gateway</string>
     <string name="gateway_host_hint">Gateway host (PC LAN IP)</string>
     <string name="gateway_port_hint">Port</string>
-    <string name="gateway_help">Run \"python main.py gateway\" on the PC, then enter its LAN IP. The phone keeps working with the screen off.</string>
+    <string name="gateway_help">Run \"python main.py gateway\" on the PC (optional: pip install zeroconf for discovery), then enter its LAN IP or tap Discover. The phone keeps working with the screen off.</string>
     <string name="connect">Connect</string>
+    <string name="discover">Discover</string>
+    <string name="discovering">Scanning LAN…</string>
+    <string name="discover_none">No gateway found on the LAN. Enter the host manually.</string>
+    <string name="discover_pick">Select gateway</string>
     <string name="disconnect">Disconnect</string>
     <string name="battery_optimization">Allow background running</string>
     <string name="battery_optimization_help">Battery optimization is on. Android may stop the agent in the background.</string>

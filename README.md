@@ -11,7 +11,7 @@
 
 Android Camera MCP connects a **Kotlin / CameraX Android foreground service agent** to a decoupled **Python asyncio Camera Gateway** and **MCP Server**, giving multimodal AI assistants such as **Claude Desktop**, **Cursor**, **Kiro**, and custom LLM agents real-world visual perception and hardware camera controls (snapshot capture, optical/digital zoom, lens switching, torch, flash, autofocus/manual focus, and exposure compensation) over your local network — with zero cloud dependency.
 
-[Download Latest APK](https://github.com/sinhsac/android-camera-mcp/releases) · [Quick Start](#quick-start) · [MCP Tools](#available-mcp-tools) · [Architecture](#architecture) · [Use Cases](#use-cases) · [Documentation](#documentation)
+[Download Latest APK](https://github.com/sinhsac/android-camera-mcp/releases) · [Quick Start](#quick-start) · [Install](docs/INSTALL.md) · [MCP Tools](#available-mcp-tools) · [Architecture](#architecture) · [Use Cases](#use-cases) · [Documentation](#documentation)
 
 ---
 
@@ -25,6 +25,9 @@ Android Camera MCP connects a **Kotlin / CameraX Android foreground service agen
 - **Built-In Resilience**: Connection-scoped device registry, mutex-serialized JSON+JPEG framing, 10s heartbeats with ack, exponential backoff reconnect (immediate when Wi-Fi returns), per-device FIFO command queue, per-command deadlines enforced on the phone, and a capture watchdog that reopens a stuck camera.
 - **Fast Preview & Temporary Streaming**: `camera_preview` grabs a frame from the live camera feed without the still-capture sequence; `camera_stream_*` pushes low-FPS frames that stop on duration, idle timeout, thermal limit or disconnect.
 - **Traceable**: every command is logged on the phone (SQLite log database with a log screen, crash report) and on the gateway with request ID and queue / phone / transfer timing.
+- **Capture presets**: `general`, `document`, `macro`, `low_light` via the `preset` argument on `camera_capture` (explicit params always win).
+- **mDNS discovery**: gateway advertises `_android-camera-mcp._tcp` when `zeroconf` is installed; the app has a **Discover** button.
+- **Phone log upload**: unsynced SQLite rows are pushed to the gateway (`~/.android-camera-mcp/device-logs/`).
 - **One-Scan APK Releases**: Every build is compiled and tested in GitHub Actions with an auto-generated **QR code**, SHA-256 checksum, and Release Notes.
 
 ---

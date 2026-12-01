@@ -262,6 +262,7 @@ def create_mcp_server(backend: Any) -> FastMCP:
         flash_mode: Optional[str] = None,
         focus_mode: Optional[str] = None,
         exposure_compensation: Optional[int] = None,
+        preset: Optional[str] = None,
     ) -> list:
         """Capture a full-quality JPEG still and return it.
 
@@ -275,6 +276,8 @@ def create_mcp_server(backend: Any) -> FastMCP:
         flash_mode: off | auto | on (if the camera has a flash)
         focus_mode: auto (one AF scan) | continuous
         exposure_compensation: integer EV steps within the camera's range
+        preset: optional profile applied on the phone before explicit params —
+          general | document | macro | low_light. Explicit args always win.
         """
         return await _image_call(
             "camera_capture",
@@ -292,6 +295,7 @@ def create_mcp_server(backend: Any) -> FastMCP:
                 flash_mode=flash_mode,
                 focus_mode=focus_mode,
                 exposure_compensation=exposure_compensation,
+                preset=preset,
             ),
         )
 

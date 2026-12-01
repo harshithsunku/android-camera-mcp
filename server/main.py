@@ -61,8 +61,10 @@ async def run_gateway(
     api_port: int,
     min_capture_interval: float = 1.5,
     max_queue: int = 4,
+    mdns: bool = True,
 ) -> None:
     from gateway.api import ApiServer
+    from gateway.mdns import MdnsAdvertiser
     from gateway.server import GatewayServer
 
     gateway = GatewayServer(
@@ -72,12 +74,17 @@ async def run_gateway(
         max_queue_per_device=max_queue,
     )
     api = ApiServer(gateway, host=api_host, port=api_port)
+    advertiser = MdnsAdvertiser(port=port) if mdns else None
     await gateway.start()
     try:
         await api.start()
+        if advertiser:
+            advertiser.start()
         logging.getLogger("main").info("Gateway running - press Ctrl+C to stop")
         await asyncio.Event().wait()
     finally:
+        if advertiser:
+            advertiser.stop()
         await api.stop()
         await gateway.stop()
 
@@ -112,6 +119,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Commands allowed to wait per device before RATE_LIMITED (default 4)",
     )
     gw.add_argument("--log-file", default=None, help="Also write logs to this file (rotated)")
+    gw.add_argument(
+        "--no-mdns",
+        action="store_true",
+        help="Disable mDNS / DNS-SD advertisement (_android-camera-mcp._tcp)",
+    )
     gw.add_argument("-v", "--verbose", action="store_true", help="Debug logging")
 
     mc = sub.add_parser("mcp", help="Run the MCP stdio server (default)")
@@ -139,6 +151,7 @@ def main() -> None:
                     args.api_port,
                     args.min_capture_interval,
                     args.max_queue,
+                    mdns=not args.no_mdns,
                 )
             )
         else:

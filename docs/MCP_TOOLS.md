@@ -40,6 +40,7 @@ Inputs:
 - `jpeg_quality` (1–100)
 - `zoom_ratio`, `torch`, `flash_mode` (`off|auto|on`)
 - `focus_mode` (`auto|continuous`), `exposure_compensation`
+- `preset` (`general|document|macro|low_light`): phone-side profile; explicit args win
 
 Returns a text line with size, camera id and timing, plus the image.
 

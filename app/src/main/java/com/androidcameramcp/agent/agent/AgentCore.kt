@@ -89,6 +89,7 @@ class AgentCore(
 
     private var tcp: TcpClient? = null
     private var heartbeatJob: Job? = null
+    private var logUploadJob: Job? = null
 
     private val streamer = FrameStreamer(
         scope = scope,
@@ -169,6 +170,8 @@ class AgentCore(
             TcpClient.State.DISCONNECTED -> {
                 heartbeatJob?.cancel()
                 heartbeatJob = null
+                logUploadJob?.cancel()
+                logUploadJob = null
                 streamer.stop("connection lost", notify = false)
             }
             else -> Unit
@@ -183,12 +186,18 @@ class AgentCore(
                     add("timeout_ms")
                     add("health")
                     add("timing")
+                    add("capture_presets")
+                    add("log_upload")
                     if (camera.previewFramesAvailable) {
                         add("preview_frame")
                         add("stream")
                     }
                 }
             ),
+        )
+        put(
+            "capture_presets",
+            JSONArray(listOf("general", "document", "macro", "low_light")),
         )
     }
 
@@ -261,9 +270,27 @@ class AgentCore(
                 if (msg.optString("request_id") == "register" && msg.optBoolean("success")) {
                     tcp?.markRegistered()
                     TraceLog.i(tag, "Registered as $deviceId")
+                    startLogUploader()
                 }
             }
             "heartbeat_ack" -> onEvent(AgentEvent.HeartbeatAck)
+            "logs_ack" -> {
+                val ids = msg.optJSONArray("ids")
+                if (ids != null) {
+                    val list = ArrayList<Long>(ids.length())
+                    for (i in 0 until ids.length()) {
+                        if (!ids.isNull(i)) list.add(ids.getLong(i))
+                    }
+                    if (list.isNotEmpty()) {
+                        try {
+                            TraceLog.database()?.markSynced(list)
+                            TraceLog.d(tag, "Marked ${list.size} log rows synced")
+                        } catch (e: Exception) {
+                            TraceLog.w(tag, "markSynced failed: ${e.message}")
+                        }
+                    }
+                }
+            }
             else -> TraceLog.d(tag, "Unhandled message: $msg")
         }
     }
@@ -404,11 +431,14 @@ class AgentCore(
             throw CameraOpException("CAMERA_BUSY", "Camera is currently processing another capture")
         }
         try {
-            val quality = params.optInt("quality", 90).coerceIn(1, 100)
-            val maxDim = optPositiveInt(params, "max_dimension")
-            val maxW = listOfNotNull(optPositiveInt(params, "width"), maxDim).minOrNull()
-            val maxH = listOfNotNull(optPositiveInt(params, "height"), maxDim).minOrNull()
-            val wantedCamera = params.optString("camera_id", "")
+            // Apply named preset defaults first; explicit params still win.
+            val effective = applyCapturePreset(params)
+            val quality = effective.optInt("quality", 90).coerceIn(1, 100)
+            val maxDim = optPositiveInt(effective, "max_dimension")
+            val maxW = listOfNotNull(optPositiveInt(effective, "width"), maxDim).minOrNull()
+            val maxH = listOfNotNull(optPositiveInt(effective, "height"), maxDim).minOrNull()
+            val wantedCamera = effective.optString("camera_id", "")
+            val presetName = effective.optString("preset", "")
 
             var cameraChanged = false
             val result = withCamera(timing) {
@@ -416,22 +446,82 @@ class AgentCore(
                     camera.selectCamera(wantedCamera)
                     cameraChanged = true
                 }
-                if (params.has("zoom_ratio")) camera.setZoom(params.getDouble("zoom_ratio").toFloat())
-                if (params.has("torch")) camera.setTorch(params.getBoolean("torch"))
-                if (params.has("flash_mode")) camera.setFlashMode(params.getString("flash_mode"))
-                if (params.has("focus_mode")) camera.setFocus(params.getString("focus_mode"), null)
-                if (params.has("exposure_compensation")) {
-                    camera.setExposure(params.getInt("exposure_compensation"))
+                if (effective.has("zoom_ratio")) camera.setZoom(effective.getDouble("zoom_ratio").toFloat())
+                if (effective.has("torch")) camera.setTorch(effective.getBoolean("torch"))
+                if (effective.has("flash_mode")) camera.setFlashMode(effective.getString("flash_mode"))
+                if (effective.has("focus_mode")) camera.setFocus(effective.getString("focus_mode"), null)
+                if (effective.has("exposure_compensation")) {
+                    camera.setExposure(effective.getInt("exposure_compensation"))
                 }
                 camera.capture(quality, maxW, maxH)
             }
             timing.captureMs = result.captureMs
             timing.encodeMs = result.encodeMs
             if (cameraChanged) sendCapabilities()
-            return Reply(imageMeta(result), result, "AI capture")
+            val meta = imageMeta(result)
+            if (presetName.isNotEmpty()) meta.put("preset", presetName)
+            return Reply(meta, result, "AI capture")
         } finally {
             captureBusy.set(false)
         }
+    }
+
+    /**
+     * Named capture presets. Explicit request params override preset defaults.
+     * Unknown preset names are ignored (treated as no preset).
+     *
+     * - general: balanced still (default quality / size)
+     * - document: high quality, no flash, continuous AF, mild +EV for paper
+     * - macro: continuous AF, slight zoom if available, torch off by default
+     * - low_light: higher quality, torch preferred, +EV
+     */
+    private fun applyCapturePreset(params: JSONObject): JSONObject {
+        val name = params.optString("preset", "").trim().lowercase()
+        if (name.isEmpty()) return params
+        val defaults = when (name) {
+            "general", "default", "scene" -> JSONObject().apply {
+                put("quality", 90)
+                put("max_dimension", 1600)
+                put("focus_mode", "continuous")
+                put("flash_mode", "off")
+            }
+            "document", "whiteboard", "text" -> JSONObject().apply {
+                put("quality", 95)
+                put("max_dimension", 2048)
+                put("focus_mode", "continuous")
+                put("flash_mode", "off")
+                put("torch", false)
+                put("exposure_compensation", 2)
+            }
+            "macro", "closeup" -> JSONObject().apply {
+                put("quality", 92)
+                put("max_dimension", 1600)
+                put("focus_mode", "continuous")
+                put("flash_mode", "off")
+                put("torch", false)
+            }
+            "low_light", "night" -> JSONObject().apply {
+                put("quality", 92)
+                put("max_dimension", 1280)
+                put("focus_mode", "continuous")
+                put("torch", true)
+                put("flash_mode", "off")
+                put("exposure_compensation", 3)
+            }
+            else -> {
+                TraceLog.w(tag, "Unknown capture preset '$name', ignoring")
+                return params
+            }
+        }
+        // Explicit params win over preset defaults.
+        val out = JSONObject()
+        for (key in defaults.keys()) out.put(key, defaults.get(key))
+        for (key in params.keys()) {
+            if (key == "preset") continue
+            out.put(key, params.get(key))
+        }
+        out.put("preset", name)
+        return out
     }
 
     private fun imageMeta(r: CameraController.CaptureResult) = JSONObject().apply {
@@ -536,11 +626,63 @@ class AgentCore(
         }
     }
 
+
+    /** Periodically push unsynced SQLite log rows to the gateway. */
+    private fun startLogUploader() {
+        logUploadJob?.cancel()
+        logUploadJob = scope.launch(Dispatchers.IO) {
+            // First upload shortly after register, then every 60 s.
+            delay(5_000)
+            while (isActive) {
+                try {
+                    uploadLogsOnce()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    TraceLog.w(tag, "Log upload failed: ${e.message}")
+                }
+                delay(LOG_UPLOAD_INTERVAL_MS)
+            }
+        }
+    }
+
+    private suspend fun uploadLogsOnce() {
+        val store = TraceLog.database() ?: return
+        val rows = store.unsynced(LOG_UPLOAD_BATCH)
+        if (rows.isEmpty()) return
+        val entries = JSONArray()
+        for (r in rows) {
+            entries.put(
+                JSONObject().apply {
+                    put("id", r.id)
+                    put("ts", r.ts)
+                    put("level", r.level)
+                    put("tag", r.tag)
+                    put("message", r.message)
+                    if (r.stack != null) put("stack", r.stack) else put("stack", JSONObject.NULL)
+                    if (r.requestId != null) put("request_id", r.requestId) else put("request_id", JSONObject.NULL)
+                    put("session", r.session)
+                    if (r.thread != null) put("thread", r.thread) else put("thread", JSONObject.NULL)
+                }
+            )
+        }
+        val msg = JSONObject().apply {
+            put("type", "logs")
+            put("device_id", deviceId)
+            put("entries", entries)
+        }
+        tcp?.sendJson(msg)
+        TraceLog.d(tag, "Uploaded ${rows.size} log rows to gateway")
+    }
+
     companion object {
         private const val HEARTBEAT_INTERVAL_MS = 10_000L
         private const val DEFAULT_COMMAND_TIMEOUT_MS = 30_000L
         private const val MIN_COMMAND_TIMEOUT_MS = 1_000L
         private const val MAX_COMMAND_TIMEOUT_MS = 120_000L
+        private const val LOG_UPLOAD_INTERVAL_MS = 60_000L
+        private const val LOG_UPLOAD_BATCH = 200
         const val LOCAL_PREVIEW_MAX = 1600
     }
 }
+// placeholder - will use edit instead

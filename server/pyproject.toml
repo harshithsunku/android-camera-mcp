@@ -1,6 +1,6 @@
 [project]
 name = "android-camera-mcp"
-version = "0.3.0"
+version = "0.4.0"
 description = "LAN-first MCP camera system using an Android phone as the camera"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -11,6 +11,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+mdns = ["zeroconf>=0.132"]
 
 [project.scripts]
 android-camera-mcp = "main:main"

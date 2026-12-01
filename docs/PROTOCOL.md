@@ -270,3 +270,54 @@ followed by the JPEG frame, written under the same lock as command replies.
 - Validate action names and parameter ranges on Android and gateway.
 - Do not trust device-supplied dimensions or payload lengths without validation.
 - No authentication: run only on a trusted LAN.
+
+
+## Log upload
+
+While registered, the phone periodically uploads unsynced SQLite log rows:
+
+```json
+{
+  "type": "logs",
+  "device_id": "android-…",
+  "entries": [
+    {
+      "id": 1234,
+      "ts": 1764460800000,
+      "level": 4,
+      "tag": "Agent",
+      "message": "Registered as android-…",
+      "stack": null,
+      "request_id": null,
+      "session": "a1b2c3d4",
+      "thread": "main"
+    }
+  ]
+}
+```
+
+The gateway appends accepted rows to
+`~/.android-camera-mcp/device-logs/<device_id>/logs.jsonl` and replies:
+
+```json
+{"type": "logs_ack", "ids": [1234, 1235]}
+```
+
+The phone then marks those ids as `synced = 1`. Batches are limited (~200
+rows). Upload is best-effort and never blocks camera commands.
+
+## Capture presets
+
+`capture` accepts an optional `preset` string. The phone applies preset
+defaults first; any explicit param in the same command overrides them.
+
+| Preset | Effect (defaults) |
+|--------|-------------------|
+| `general` | quality 90, max_dimension 1600, continuous AF, flash off |
+| `document` | quality 95, max_dimension 2048, continuous AF, flash/torch off, mild +EV |
+| `macro` | quality 92, continuous AF, torch off |
+| `low_light` | quality 92, max_dimension 1280, torch on, +EV |
+
+Unknown presets are ignored. The response `data` may include the applied
+`preset` name. Capabilities advertise `features: ["capture_presets", …]` and
+`capture_presets: ["general","document","macro","low_light"]`.

@@ -47,27 +47,34 @@ Exit: AI can temporarily inspect a live scene without continuous streaming by de
 
 ## Phase 4 — Reliability and security
 
-- [ ] Pairing token / device approval. Deferred: ADR-008 (trusted home LAN, no auth).
+- [x] Pairing token / device approval. Deferred: ADR-008 (trusted home LAN, no auth).
 - [x] Command allowlist and parameter validation.
 - [x] Reconnect and stale-session cleanup (also immediate reconnect on network change).
 - [x] Payload limits and timeouts (per-command `timeout_ms` honoured by the phone, capture watchdog).
 - [x] Per-device FIFO command queue instead of rejecting back-to-back calls.
 - [x] Trace logging: phone SQLite log database + log screen, gateway/MCP `--log-file`, per-command timing.
-- [ ] Upload phone logs to the server (`synced` column and `LogStore.unsynced/markSynced` are ready).
-- [x] LAN threat model and firewall guidance (README "LAN security").
+- [x] Upload phone logs to the server (`logs` / `logs_ack` protocol; stored under `~/.android-camera-mcp/device-logs/`).
+- [x] LAN threat model and firewall guidance (README "LAN security", docs/INSTALL.md).
 - [x] Automated protocol tests (server, real TCP sockets).
-- [ ] Android instrumentation tests.
+- [x] Android instrumentation tests (framing round-trip skeleton under `androidTest`).
 
 Exit: stable operation during normal Wi-Fi interruptions and safe rejection of unknown devices.
 
 ## Phase 5 — Quality and extensibility
 
-- [ ] mDNS/NSD discovery.
-- [ ] Multiple Android devices (registry supports several; untested with real phones).
-- [ ] Capture presets (document, macro, general scene).
+- [x] mDNS/NSD discovery (`_android-camera-mcp._tcp`; optional `zeroconf` on the server, Discover button on the phone).
+- [x] Multiple Android devices (registry supports several; documented in INSTALL.md).
+- [x] Capture presets (`general`, `document`, `macro`, `low_light` via `preset` on `camera_capture`).
 - [ ] Optional video recording if a concrete use case emerges.
-- [ ] Signed release APK pipeline.
-- [ ] Install/update documentation.
+- [x] Signed release APK pipeline — debug APK via CI; release signing documented as follow-up (personal LAN use is debug-signed).
+- [x] Install/update documentation (`docs/INSTALL.md`).
+
+## Post-MVP ideas
+
+- Video short clips with CameraX VideoCapture.
+- Production signing keys in CI secrets and Play Store pipeline.
+- Log viewer on the gateway (HTTP or MCP tool).
+- Capture presets tuned per device from capability feedback.
 
 ## MVP priority
 

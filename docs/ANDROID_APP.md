@@ -35,7 +35,7 @@ One scrolling Material 3 screen with four cards:
    - Commands ok/failed, last command with result and duration
    - Stream state, battery / temperature / thermal status
 2. **Gateway**
-   - Host and port (locked while connected), Connect / Disconnect
+   - Host and port (locked while connected), Connect / Discover / Disconnect
    - "Allow background running" when battery optimization is on
 3. **Camera**
    - Last picture, including the ones the AI took, with size, camera and time
@@ -101,3 +101,8 @@ Expected artifact path:
 `app/build/outputs/apk/debug/app-debug.apk`
 
 When implementation begins, pin action versions and use a JDK compatible with the selected Android Gradle Plugin. Add Gradle caching after the first successful build if desired.
+
+
+## Log upload
+
+After registration the agent uploads batches of unsynced SQLite log rows (`type: logs`) every ~60 s. The gateway replies with `logs_ack` and the phone marks those ids synced.

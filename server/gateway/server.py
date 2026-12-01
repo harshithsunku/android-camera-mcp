@@ -30,6 +30,7 @@ from protocol.framing import FrameDecoder, FramingError, MessageKind
 from protocol.messages import CommandMessage, ErrorCodes, parse_control
 
 from .connection import AwaitingPayload, DeviceConnection
+from .log_store import DeviceLogStore
 from .rate_limit import RateLimited, RateLimiter
 from .registry import DeviceInfo, DeviceRegistry
 from .session import SessionManager, error_result
@@ -90,6 +91,7 @@ class GatewayServer:
         max_queue_per_device: int = 4,
         # Deprecated alias kept for older callers.
         max_pending_per_device: Optional[int] = None,
+        log_store: Optional[DeviceLogStore] = None,
     ):
         self.host = host
         self.port = port
@@ -99,6 +101,7 @@ class GatewayServer:
             min_capture_interval_s=min_capture_interval_s,
             max_queue=max_queue_per_device,
         )
+        self.log_store = log_store or DeviceLogStore()
         self._server: Optional[asyncio.AbstractServer] = None
         self._janitor_task: Optional[asyncio.Task] = None
         self._connections: Set[DeviceConnection] = set()
@@ -301,6 +304,19 @@ class GatewayServer:
                 conn.device_id,
                 msg.get("camera_id"),
             )
+        elif msg_type == "logs":
+            entries = msg.get("entries")
+            if not isinstance(entries, list):
+                logger.debug("logs message without entries list from %s", conn.device_id)
+                return
+            accepted = self.log_store.ingest(conn.device_id, entries)
+            if accepted:
+                try:
+                    await conn.send_json(
+                        {"type": "logs_ack", "ids": accepted}
+                    )
+                except Exception as e:
+                    logger.debug("logs_ack to %s failed: %s", conn, e)
         else:
             logger.debug("Unhandled control type from %s: %s", conn, msg_type)
 
@@ -645,10 +661,15 @@ class GatewayServer:
         flash_mode: Optional[str] = None,
         focus_mode: Optional[str] = None,
         exposure_compensation: Optional[int] = None,
+        preset: Optional[str] = None,
         timeout: float = 45.0,
     ) -> Dict[str, Any]:
         """Capture a still. width/height/max_dimension are an upper bound; the
-        phone downsizes while keeping the aspect ratio and never upscales."""
+        phone downsizes while keeping the aspect ratio and never upscales.
+
+        preset: optional named profile applied on the phone before explicit
+        params (general | document | macro | low_light). Explicit args win.
+        """
         params: Dict[str, Any] = {"quality": max(1, min(100, int(jpeg_quality)))}
         for name, value in (("width", width), ("height", height)):
             if value is not None:
@@ -675,6 +696,8 @@ class GatewayServer:
             params["focus_mode"] = focus_mode
         if exposure_compensation is not None:
             params["exposure_compensation"] = int(exposure_compensation)
+        if preset is not None and str(preset).strip():
+            params["preset"] = str(preset).strip().lower()
 
         return await self.send_command(
             device_id, "capture", params=params, timeout=timeout, was_capture=True
