@@ -422,8 +422,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="260dp"
                         android:layout_marginTop="4dp"
-                        android:background="@color/panel_dark"
-                        android:nestedScrollingEnabled="true">
+                        android:background="@color/panel_dark">
 
                         <TextView
                             android:id="@+id/txtLog"
