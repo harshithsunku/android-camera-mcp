@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Android Camera MCP — LAN-First Remote Camera Guide for AI Agents</title>
-  <meta name="description" content="Complete setup and MCP tool guide for Android Camera MCP: Kotlin CameraX foreground service agent, decoupled Python TCP gateway daemon, and MCP server for Claude Desktop, Cursor, and Kiro." />
+  <meta name="description" content="Complete setup and MCP tool guide for Android Camera MCP (v0.5.0): Kotlin CameraX foreground service agent with offline ML Kit OCR/barcodes and ROI crop, decoupled Python TCP gateway daemon with mDNS discovery, and 15 MCP tools for Antigravity, Claude, Cursor, and Kiro." />
   <link rel="stylesheet" href="https://sinhsac.github.io/assets/shared.css" />
   <script>
     (function(){try{var t=localStorage.getItem("sinhsac-theme");if(t==="dark"||(!t&&matchMedia("(prefers-color-scheme:dark)").matches))document.documentElement.setAttribute("data-theme","dark");}catch(e){}})();
@@ -25,14 +25,15 @@
         </div>
         <h1>Android Camera MCP</h1>
         <p class="doc-lead">
-          Turn any <strong>Android 10+</strong> phone into a private, <strong>LAN-first remote camera</strong> for AI agents via the <strong>Model Context Protocol (MCP)</strong>. Pairs a Kotlin / CameraX foreground service agent with a decoupled Python TCP gateway daemon and MCP server for Claude Desktop, Cursor, and Kiro.
+          Turn any <strong>Android 10+</strong> phone into a private, <strong>LAN-first remote camera</strong> for AI agents via the <strong>Model Context Protocol (MCP)</strong>. Pairs a Kotlin / CameraX foreground service agent (with on-device ML Kit OCR, barcode scanning, and ROI crop) with a decoupled Python TCP gateway daemon and 15 MCP tools for Antigravity, Claude Desktop / Claude Code, Cursor, and Kiro.
         </p>
         <div class="doc-badges">
           <span class="pill">Kotlin / CameraX</span>
+          <span class="pill">On-Device ML Kit</span>
           <span class="pill">Python 3.10+ · asyncio</span>
           <span class="pill">MCP Python SDK 1.x</span>
           <span class="pill">Android 10+ (API 29)</span>
-          <span class="pill">v0.2.0</span>
+          <span class="pill">v0.5.0</span>
           <span class="pill">MIT License</span>
         </div>
         <div class="doc-hero-actions">
@@ -45,58 +46,59 @@
       <article class="doc-article" id="doc-content">
         <h2>Why Android Camera MCP?</h2>
         <ul>
-          <li><strong>LAN-First &amp; Private:</strong> All control messages and JPEG frames stay strictly inside your local Wi-Fi/LAN. No cloud relays, accounts, or subscriptions.</li>
-          <li><strong>Decoupled Gateway Daemon:</strong> Run <code>python main.py gateway</code> once (<code>:8765</code> for phones, <code>127.0.0.1:8766</code> for local MCP clients). Restarting Claude Desktop/Cursor or running multiple AI clients never drops the phone connection.</li>
-          <li><strong>Background &amp; Screen-Off Capture:</strong> CameraX is bound to an Android <code>LifecycleService</code> foreground service (<code>FOREGROUND_SERVICE_TYPE_CAMERA</code>) with wake and Wi-Fi locks so captures keep working with the screen off or after rotation.</li>
-          <li><strong>LLM-Optimized Output:</strong> Captures default to <code>1600px</code> on the long edge (<code>640px</code> for <code>camera_preview</code>) with upright pixel rotation — avoiding broken EXIF orientation and oversized uploads — while <code>max_dimension=0</code> returns full sensor resolution.</li>
-          <li><strong>Per-Camera Capability Discovery:</strong> Reports real hardware support per lens (zoom ratio including ultra-wide <code>&lt;1.0x</code>, torch, flash, autofocus, Camera2 manual focus distance, and EV compensation steps).</li>
+          <li><strong>LAN-First &amp; Private:</strong> Control messages, JPEG frames, and on-device ML Kit analysis stay strictly inside your local Wi-Fi/LAN. No cloud relays, accounts, or subscriptions.</li>
+          <li><strong>Decoupled Gateway Daemon &amp; Multi-Phone Registry:</strong> Run <code>python main.py gateway</code> once (<code>:8765</code> for phones, <code>127.0.0.1:8766</code> for local MCP clients). Restarting an AI client or running several clients at once never drops the phone connection, and multiple phones can connect concurrently.</li>
+          <li><strong>On-Device Scene Analysis (<code>camera_analyze</code>):</strong> Runs offline ML Kit OCR, QR/barcode scanning, and exposure/sharpness stats directly on the phone, returning compact JSON with normalized <code>x,y,w,h</code> bounding boxes — no large image transfer needed just to read a label or meter.</li>
+          <li><strong>Phone-Side ROI Crop &amp; Capture Presets:</strong> Pass normalized <code>crop_x/y/w/h</code> to crop from the full sensor <em>before</em> upload (paired with <code>zoom_ratio</code> or <code>camera_preview</code>/<code>camera_analyze</code>), plus named <code>preset</code> profiles (<code>general</code>, <code>document</code>, <code>macro</code>, <code>low_light</code>).</li>
+          <li><strong>Background &amp; Screen-Off Operation:</strong> CameraX is bound to an Android <code>LifecycleService</code> foreground service (<code>FOREGROUND_SERVICE_TYPE_CAMERA</code>) with wake and Wi-Fi locks, automatic reconnect on network change, and an in-app <strong>Allow background running</strong> shortcut.</li>
+          <li><strong>Observability &amp; LAN Discovery:</strong> Built-in mDNS/NSD discovery (<code>_android-camera-mcp._tcp</code> + <strong>Discover</strong> button), per-command timing breakdown, phone-side SQLite log viewer, and automatic log sync to <code>~/.android-camera-mcp/device-logs/</code>.</li>
         </ul>
 
         <h2>Architecture</h2>
-        <pre><code>┌────────────────────────────────────┐
-│ Android Camera Agent               │  Kotlin · CameraX · LifecycleService
-│ Capture + per-camera controls      │
-└─────────────────┬──────────────────┘
-                  │ Persistent TCP :8765 (4B length + 1B kind + payload)
-                  │ 0x01 JSON control + 0x02 binary JPEG
-                  ▼
-┌────────────────────────────────────┐
-│ Camera Gateway Daemon              │  python main.py gateway
-│ Device registry · rate limit · ack │
-└─────────────────┬──────────────────┘
-                  │ Local Control API (127.0.0.1:8766)
-                  ▼
-┌────────────────────────────────────┐
-│ MCP Server (stdio)                 │  python main.py mcp (one per AI client)
-│ 14 typed FastMCP camera tools      │
-└─────────────────┬──────────────────┘
-                  │ MCP over stdio
-                  ▼
-┌────────────────────────────────────┐
-│ Claude Desktop · Cursor · Kiro     │
-└────────────────────────────────────┘</code></pre>
+        <pre><code>┌───────────────────────────────────────────────┐
+│ Android Camera Agent (v0.5.0)                 │  Kotlin · CameraX · LifecycleService
+│ Capture · ROI crop · Live frames · ML Kit OCR │  SQLite TraceLog · NSD Discover
+└──────────────────────┬────────────────────────┘
+                       │ Persistent TCP :8765 (4B length + 1B kind + payload)
+                       │ 0x01 JSON control/logs + 0x02 binary JPEG
+                       ▼
+┌───────────────────────────────────────────────┐
+│ Camera Gateway Daemon                         │  python main.py gateway
+│ Multi-device registry · FIFO queue · mDNS     │  Stream buffer · Device log store
+└──────────────────────┬────────────────────────┘
+                       │ Local Control API (127.0.0.1:8766)
+                       ▼
+┌───────────────────────────────────────────────┐
+│ MCP Server (stdio)                            │  python main.py mcp (one per AI client)
+│ 15 typed FastMCP camera tools                 │
+└──────────────────────┬────────────────────────┘
+                       │ MCP over stdio
+                       ▼
+┌───────────────────────────────────────────────┐
+│ Antigravity · Claude · Cursor · Kiro          │
+└───────────────────────────────────────────────┘</code></pre>
 
         <h2 id="quick-start">Quick Start</h2>
         <div class="step-grid">
           <div class="step-card">
             <div class="step-num">1</div>
             <h4>Install the Android APK</h4>
-            <p>Scan the QR code below or grab the latest APK from <a href="https://github.com/sinhsac/android-camera-mcp/releases" target="_blank" rel="noopener">GitHub Releases</a> (Android 10+).</p>
+            <p>Scan the QR code below or pick a versioned APK from <a href="https://github.com/sinhsac/android-camera-mcp/releases" target="_blank" rel="noopener">GitHub Releases</a> (Android 10+).</p>
           </div>
           <div class="step-card">
             <div class="step-num">2</div>
             <h4>Run the Gateway Daemon</h4>
-            <p>Start <code>python main.py gateway</code> on your LAN machine to accept the phone on <code>:8765</code> and serve local MCP clients on <code>:8766</code>.</p>
+            <p>Start <code>python main.py gateway</code> on your LAN machine (<code>:8765</code> for phones, <code>127.0.0.1:8766</code> for MCP clients, optional <code>zeroconf</code> for mDNS).</p>
           </div>
           <div class="step-card">
             <div class="step-num">3</div>
             <h4>Connect Phone &amp; AI Client</h4>
-            <p>Add <code>python main.py mcp</code> to Claude Desktop / Cursor / Kiro, tap <strong>Connect</strong> on the phone, and ask your AI to take a photo.</p>
+            <p>Register <code>python main.py mcp</code> in Antigravity / Claude / Cursor / Kiro, tap <strong>Discover</strong> (or enter LAN IP) and <strong>Connect</strong> on the phone.</p>
           </div>
         </div>
 
         <h3>1. Scan QR Code to Download APK</h3>
-        <p>Every build on <code>main</code> publishes an updated APK, SHA-256 checksum, and QR code automatically:</p>
+        <p>Every build on <code>main</code> publishes an immutable versioned release (<code>v0.5.0-b&lt;run&gt;-&lt;sha&gt;</code>) with SHA-256 checksums, plus updates the rolling <code>latest-debug</code> QR code below:</p>
         <p>
           <a href="https://github.com/sinhsac/android-camera-mcp/releases/download/latest-debug/android-camera-agent-debug.apk" target="_blank" rel="noopener">
             <img src="https://github.com/sinhsac/android-camera-mcp/releases/download/latest-debug/apk-download-qr.png" width="180" alt="Scan QR code to download Android Camera Agent APK" style="border-radius:8px;border:1px solid var(--border);background:#fff;padding:6px;" />
@@ -112,13 +114,21 @@ python -m venv .venv
 source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
+# Optional: enable mDNS LAN discovery (Discover button on Android)
+pip install zeroconf
+
 # Keep the gateway running (phone port 8765, local API 127.0.0.1:8766)
 python main.py gateway
 
-# Optional verbose logging
-python main.py gateway -v</code></pre>
+# Optional: verbose logs + rotating log file
+python main.py gateway --log-file ~/.android-camera-mcp/gateway.log -v</code></pre>
 
-        <h3>3. Configure Claude Desktop, Cursor, or Kiro</h3>
+        <h3>3. Configure Your MCP Client</h3>
+        <p><strong>Antigravity CLI:</strong></p>
+        <pre><code>agy mcp add android-camera \
+  /absolute/path/to/android-camera-mcp/server/.venv/bin/python \
+  /absolute/path/to/android-camera-mcp/server/main.py mcp</code></pre>
+        <p><strong>Claude Desktop, Cursor, or Kiro</strong> (<code>mcpServers</code> JSON):</p>
         <pre><code>{
   "mcpServers": {
     "android-camera": {
@@ -132,11 +142,19 @@ python main.py gateway -v</code></pre>
         <h3>4. Connect the Phone</h3>
         <ul>
           <li>Open <strong>Android Camera Agent</strong> and grant <strong>Camera</strong> permission (plus <strong>Notifications</strong> on Android 13+).</li>
-          <li>Enter your computer's LAN IP address and port <code>8765</code>, then tap <strong>Connect</strong>.</li>
-          <li>Tap <strong>Test Capture</strong> to verify the camera locally, or ask your AI: <em>"List my connected Android cameras and capture a photo at 2x zoom."</em></li>
+          <li>Tap <strong>Discover</strong> to find the gateway automatically via mDNS (when <code>zeroconf</code> is installed), or enter your computer's LAN IP and port <code>8765</code> manually, then tap <strong>Connect</strong>.</li>
+          <li>Optional: tap <strong>Allow background running</strong> to exempt the app from battery optimization, and <strong>All logs</strong> to inspect the on-device SQLite trace database.</li>
+          <li>Tap <strong>Test capture</strong> to verify locally, or ask your AI: <em>"List my connected Android cameras, analyze the scene for text or QR codes, and capture a tight crop."</em></li>
         </ul>
 
-        <h2>Available MCP Tools</h2>
+        <h2>Recommended AI Framing Workflow</h2>
+        <ul>
+          <li><strong>Read text / labels / QR codes:</strong> call <code>camera_analyze</code> first (runs offline on the phone, returns OCR text, barcodes, exposure/focus hints, and normalized <code>x,y,w,h</code> boxes without sending a large image).</li>
+          <li><strong>Inspect a fine detail:</strong> call <code>camera_preview</code> (or <code>camera_analyze</code>) → pick <code>crop_x/y/w/h</code> → call <code>camera_capture(crop_*=..., max_dimension=1600)</code> (optionally with <code>zoom_ratio</code> or <code>preset="document"</code>).</li>
+          <li><strong>Monitor a scene briefly:</strong> call <code>camera_stream_start</code> → poll <code>camera_stream_frame(after_sequence=...)</code> → call <code>camera_stream_stop</code> (auto-stops after duration or idle timeout).</li>
+        </ul>
+
+        <h2>Available MCP Tools (15)</h2>
         <table>
           <thead>
             <tr>
@@ -149,22 +167,47 @@ python main.py gateway -v</code></pre>
             <tr>
               <td>Discovery</td>
               <td><code>camera_list</code></td>
-              <td>List connected Android agents, online/stale status, active camera, and available lenses.</td>
+              <td>List connected Android agents, online/stale status, active camera, lenses, battery, and thermal health.</td>
             </tr>
             <tr>
               <td>Discovery</td>
               <td><code>camera_info</code></td>
-              <td>Inspect per-camera capabilities (zoom/EV ranges, flash, manual focus) and pending commands.</td>
+              <td>Inspect per-camera capabilities (zoom/EV ranges, flash, manual focus, max JPEG size, presets), stream state, and FIFO queue depth.</td>
+            </tr>
+            <tr>
+              <td>Discovery</td>
+              <td><code>camera_status</code></td>
+              <td>Fetch live phone state, active camera, battery %, charging, temperature, thermal level, uptime, and timing breakdown.</td>
+            </tr>
+            <tr>
+              <td>Analysis</td>
+              <td><code>camera_analyze</code></td>
+              <td>On-device offline ML Kit OCR + barcode/QR scanning + exposure/focus stats (<code>dark|ok|bright</code>, <code>blurry|soft|sharp</code>) and normalized <code>x,y,w,h</code> boxes; supports optional <code>crop_*</code>, <code>still=true</code>, and <code>include_image=true</code>.</td>
             </tr>
             <tr>
               <td>Capture</td>
               <td><code>camera_capture</code></td>
-              <td>Capture an upright JPEG still (<code>1600px</code> long edge default; <code>max_dimension=0</code> for full sensor) as MCP <code>ImageContent</code>.</td>
+              <td>Capture an upright JPEG still (<code>1600px</code> long edge default; <code>max_dimension=0</code> for full sensor) with optional <code>preset</code> (<code>general|document|macro|low_light</code>), phone-side ROI <code>crop_x/y/w/h</code>, and per-shot camera controls.</td>
             </tr>
             <tr>
               <td>Capture</td>
               <td><code>camera_preview</code></td>
-              <td>Quick <code>640px</code> snapshot to verify framing before taking a full shot.</td>
+              <td>Fast low-resolution frame (<code>640px</code> default) from the live feed with optional phone-side <code>crop_*</code> to check framing before a full capture.</td>
+            </tr>
+            <tr>
+              <td>Streaming</td>
+              <td><code>camera_stream_start</code></td>
+              <td>Start a temporary low-FPS live stream with automatic duration and idle timeout limits.</td>
+            </tr>
+            <tr>
+              <td>Streaming</td>
+              <td><code>camera_stream_frame</code></td>
+              <td>Return the newest buffered stream frame; pass <code>after_sequence</code> to wait for a newer frame.</td>
+            </tr>
+            <tr>
+              <td>Streaming</td>
+              <td><code>camera_stream_stop</code></td>
+              <td>Stop an active stream on the device (idempotent).</td>
             </tr>
             <tr>
               <td>Controls</td>
@@ -201,7 +244,12 @@ python main.py gateway -v</code></pre>
 
         <h2>CLI Options &amp; Server Tests</h2>
         <pre><code># Gateway daemon options
-python main.py gateway --host 0.0.0.0 --port 8765 --api-host 127.0.0.1 --api-port 8766 -v
+python main.py gateway \
+  --host 0.0.0.0 --port 8765 \
+  --api-host 127.0.0.1 --api-port 8766 \
+  --min-capture-interval 1.5 --max-queue 4 \
+  --log-file ~/.android-camera-mcp/gateway.log -v
+# Add --no-mdns to disable _android-camera-mcp._tcp advertisement
 
 # MCP stdio server (default subcommand)
 python main.py mcp --api-host 127.0.0.1 --api-port 8766
@@ -213,12 +261,13 @@ python -m pytest -q</code></pre>
 
         <h2>Security, Power &amp; Troubleshooting</h2>
         <div class="callout callout-warn">
-          <div class="callout-title">Trusted LAN Only (MVP Scope)</div>
-          <p>The local control API binds strictly to <code>127.0.0.1:8766</code>, while the device listener on <code>:8765</code> does not enforce pairing tokens yet. Run the gateway only on a trusted local network until Phase 4 pairing authentication lands.</p>
+          <div class="callout-title">Trusted Home LAN Only (ADR-008)</div>
+          <p>The local control API binds strictly to <code>127.0.0.1:8766</code>, while the device TCP listener on <code>:8765</code> intentionally uses no pairing token for personal trusted-LAN simplicity. Allow inbound TCP <code>8765</code> only from your local subnet and do not expose it to the public internet.</p>
         </div>
         <ul>
-          <li><strong>Battery &amp; OEM Background Killing:</strong> The foreground service holds a partial wake lock and Wi-Fi lock while connected. Plug the phone into power for extended sessions and disable aggressive battery optimization on Samsung, Xiaomi, or Oppo devices.</li>
-          <li><strong>Rate Limiting:</strong> Captures enforce a ~1.5s cooldown per device; burst calls return <code>RATE_LIMITED</code> instead of overloading the phone camera.</li>
+          <li><strong>Battery &amp; OEM Background Killing:</strong> The foreground service holds a partial wake lock and Wi-Fi lock while connected. Plug the phone into power for extended sessions and tap <strong>Allow background running</strong> in the app to exempt it from aggressive battery optimization on Samsung, Xiaomi, or Oppo devices.</li>
+          <li><strong>Per-Device FIFO Queue &amp; Pacing:</strong> Commands for the same phone run in FIFO order (<code>--max-queue 4</code> by default) and early captures automatically wait for the <code>--min-capture-interval</code> cooldown (~1.5s) instead of failing. <code>RATE_LIMITED</code> is only returned when the queue is full.</li>
+          <li><strong>Device Logs &amp; Crash Reports:</strong> The phone records trace logs in SQLite (viewable via <strong>All logs</strong>) and automatically uploads unsynced entries to <code>~/.android-camera-mcp/device-logs/&lt;device_id&gt;/logs.jsonl</code> on the gateway host.</li>
           <li><strong>Building Android From Source:</strong> Requires JDK 17 and Android SDK (<code>compileSdk 35</code>, <code>minSdk 29</code>). Run <code>./gradlew assembleDebug</code> from the repository root.</li>
         </ul>
       </article>
