@@ -5,6 +5,88 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Android Camera MCP — LAN-First Remote Camera Guide for AI Agents</title>
   <meta name="description" content="Complete setup and MCP tool guide for Android Camera MCP (v0.5.0): Kotlin CameraX foreground service agent with offline ML Kit OCR/barcodes and ROI crop, decoupled Python TCP gateway daemon with mDNS discovery, and 15 MCP tools for Antigravity, Claude, Cursor, and Kiro." />
+  <meta name="author" content="Sac (sinhsac)" />
+  <meta name="robots" content="index, follow, max-image-preview:large" />
+  <meta name="theme-color" content="#1559B5" />
+  <link rel="canonical" href="https://sinhsac.github.io/android-camera-mcp/" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%231559B5'/%3E%3Crect x='14' y='22' width='36' height='26' rx='5' fill='%23fff'/%3E%3Cpath d='M24 22l3-5h10l3 5z' fill='%23fff'/%3E%3Ccircle cx='32' cy='35' r='8' fill='%231559B5'/%3E%3Ccircle cx='32' cy='35' r='4' fill='%23D7E3FF'/%3E%3C/svg%3E" />
+
+  <!-- Open Graph / Social Preview -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="sinhsac.github.io" />
+  <meta property="og:locale" content="en_US" />
+  <meta property="og:title" content="Android Camera MCP — LAN-First Remote Camera for AI Agents" />
+  <meta property="og:description" content="Turn any Android 10+ phone into a private, LAN-first MCP camera for Antigravity, Claude, Cursor, and Kiro with 15 tools, offline ML Kit OCR/barcodes, phone-side ROI crop, and mDNS discovery." />
+  <meta property="og:url" content="https://sinhsac.github.io/android-camera-mcp/" />
+  <meta property="og:image" content="https://opengraph.githubassets.com/1/sinhsac/android-camera-mcp" />
+  <meta property="og:image:alt" content="Android Camera MCP — LAN-First Remote Camera for AI Agents" />
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Android Camera MCP — LAN-First Remote Camera for AI Agents" />
+  <meta name="twitter:description" content="Turn any Android 10+ phone into a private LAN-first MCP camera with 15 tools, offline ML Kit OCR/barcodes, ROI crop, and mDNS discovery." />
+  <meta name="twitter:image" content="https://opengraph.githubassets.com/1/sinhsac/android-camera-mcp" />
+
+  <!-- Structured Data (JSON-LD) -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "Android Camera MCP",
+        "alternateName": "Android Camera Agent",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Android 10+, Linux, Windows, macOS",
+        "softwareVersion": "0.5.0",
+        "url": "https://sinhsac.github.io/android-camera-mcp/",
+        "codeRepository": "https://github.com/sinhsac/android-camera-mcp",
+        "downloadUrl": "https://github.com/sinhsac/android-camera-mcp/releases",
+        "license": "https://opensource.org/licenses/MIT",
+        "description": "Private, LAN-first Model Context Protocol (MCP) camera system using an Android 10+ phone as a remote camera for AI agents with 15 tools, offline ML Kit OCR/barcodes, phone-side ROI crop, and mDNS discovery.",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "author": {
+          "@type": "Person",
+          "name": "Sac (sinhsac)",
+          "url": "https://sinhsac.github.io/",
+          "sameAs": [
+            "https://github.com/sinhsac"
+          ]
+        },
+        "featureList": [
+          "15 typed FastMCP camera tools over stdio",
+          "On-device offline ML Kit OCR and QR/barcode scanning (camera_analyze)",
+          "Phone-side normalized ROI crop and capture presets",
+          "CameraX foreground LifecycleService for background and screen-off capture",
+          "Decoupled Python asyncio TCP gateway daemon with multi-phone registry and FIFO queue",
+          "mDNS/NSD LAN auto-discovery and automatic device log sync"
+        ]
+      },
+      {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+          {
+            "@type": "ListItem",
+            "position": 1,
+            "name": "sinhsac.github.io",
+            "item": "https://sinhsac.github.io/"
+          },
+          {
+            "@type": "ListItem",
+            "position": 2,
+            "name": "Android Camera MCP",
+            "item": "https://sinhsac.github.io/android-camera-mcp/"
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+
   <link rel="stylesheet" href="https://sinhsac.github.io/assets/shared.css" />
   <script>
     (function(){try{var t=localStorage.getItem("sinhsac-theme");if(t==="dark"||(!t&&matchMedia("(prefers-color-scheme:dark)").matches))document.documentElement.setAttribute("data-theme","dark");}catch(e){}})();
