@@ -60,17 +60,18 @@ jobs:
           VERSION_CODE=$(sed -nE 's/.*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)
           VERSION_NAME="${VERSION_NAME:-0.1.0}"
           VERSION_CODE="${VERSION_CODE:-1}"
+          SHORT_SHA="${GITHUB_SHA::7}"
 
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             RELEASE_TAG="${GITHUB_REF_NAME}"
             IS_PRERELEASE="false"
-            APK_FILENAME="android-camera-agent-${RELEASE_TAG}-debug.apk"
-            RELEASE_TITLE="Android Camera Agent ${RELEASE_TAG}"
+            APK_FILENAME="android-camera-agent-${RELEASE_TAG}-${SHORT_SHA}-debug.apk"
+            RELEASE_TITLE="Android Camera Agent ${RELEASE_TAG} (${SHORT_SHA})"
           else
-            RELEASE_TAG="latest-debug"
+            RELEASE_TAG="v${VERSION_NAME}-b${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
             IS_PRERELEASE="true"
-            APK_FILENAME="android-camera-agent-debug.apk"
-            RELEASE_TITLE="Android Camera Agent v${VERSION_NAME} (Latest Debug #${GITHUB_RUN_NUMBER})"
+            APK_FILENAME="android-camera-agent-${RELEASE_TAG}-debug.apk"
+            RELEASE_TITLE="Android Camera Agent v${VERSION_NAME} (build #${GITHUB_RUN_NUMBER} · ${SHORT_SHA})"
           fi
 
           cp "$APK_SRC" "release-assets/${APK_FILENAME}"
@@ -82,6 +83,7 @@ jobs:
           {
             echo "version_name=${VERSION_NAME}"
             echo "version_code=${VERSION_CODE}"
+            echo "short_sha=${SHORT_SHA}"
             echo "release_tag=${RELEASE_TAG}"
             echo "is_prerelease=${IS_PRERELEASE}"
             echo "apk_filename=${APK_FILENAME}"
@@ -103,7 +105,7 @@ jobs:
           VERSION_CODE="${{ steps.meta.outputs.version_code }}"
           APK_SIZE="${{ steps.meta.outputs.apk_size }}"
           APK_SHA256="${{ steps.meta.outputs.apk_sha256 }}"
-          SHORT_SHA="${GITHUB_SHA::7}"
+          SHORT_SHA="${{ steps.meta.outputs.short_sha }}"
           BUILD_TIME=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
 
           APK_DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${APK_FILENAME}"
@@ -111,7 +113,12 @@ jobs:
 
           qrencode -s 10 -m 2 -l M -o release-assets/apk-download-qr.png "$APK_DOWNLOAD_URL"
 
-          PREV_TAG=$(git describe --tags --abbrev=0 --match 'v*' "${GITHUB_SHA}^" 2>/dev/null || true)
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            PREV_TAG=$(git describe --tags --abbrev=0 --match 'v*' --exclude '*-b*-*' "${GITHUB_SHA}^" 2>/dev/null || true)
+          else
+            PREV_TAG=$(git describe --tags --abbrev=0 --match 'v*' "${GITHUB_SHA}^" 2>/dev/null || true)
+          fi
+
           if [ -n "$PREV_TAG" ]; then
             CHANGELOG=$(git log "${PREV_TAG}..HEAD" --pretty=format:"- %s (\`%h\`) — %an")
             CHANGELOG_SCOPE="Changes since \`${PREV_TAG}\`"
@@ -137,6 +144,7 @@ jobs:
 
           ### Build Details
           - **Version:** \`v${VERSION_NAME}\` (versionCode \`${VERSION_CODE}\`)
+          - **Build:** \`#${GITHUB_RUN_NUMBER}\`
           - **Release Tag:** \`${RELEASE_TAG}\`
           - **Commit:** \`${SHORT_SHA}\` ([View commit](https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}))
           - **Built At:** ${BUILD_TIME}
@@ -162,12 +170,10 @@ jobs:
           RELEASE_TITLE="${{ steps.meta.outputs.release_title }}"
           APK_FILENAME="${{ steps.meta.outputs.apk_filename }}"
           IS_PRERELEASE="${{ steps.meta.outputs.is_prerelease }}"
+          VERSION_NAME="${{ steps.meta.outputs.version_name }}"
+          SHORT_SHA="${{ steps.meta.outputs.short_sha }}"
 
-          if [ "$RELEASE_TAG" = "latest-debug" ]; then
-            git tag -f "$RELEASE_TAG" "$GITHUB_SHA"
-            git push -f origin "refs/tags/${RELEASE_TAG}"
-          fi
-
+          # 1. Publish immutable versioned release (preserves history per version & commit)
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" \
               "release-assets/${APK_FILENAME}" \
@@ -178,7 +184,7 @@ jobs:
               --title "$RELEASE_TITLE" \
               --notes-file release-assets/RELEASE_NOTES.md
           else
-            EXTRA_ARGS=()
+            EXTRA_ARGS=(--target "$GITHUB_SHA")
             if [ "$IS_PRERELEASE" = "true" ]; then
               EXTRA_ARGS+=(--prerelease)
             fi
@@ -191,21 +197,58 @@ jobs:
               "${EXTRA_ARGS[@]}"
           fi
 
-          RELEASE_URL=$(gh release view "$RELEASE_TAG" --json url --jq .url)
+          # 2. Update rolling 'latest-debug' alias so static README / GitHub Pages QR & links stay fresh
+          LATEST_TAG="latest-debug"
+          mkdir -p latest-assets
+          cp "release-assets/${APK_FILENAME}" "latest-assets/android-camera-agent-debug.apk"
+          cp "release-assets/apk-download-qr.png" "latest-assets/apk-download-qr.png"
+          (cd latest-assets && sha256sum "android-camera-agent-debug.apk" > SHA256SUMS.txt)
+
+          VERSIONED_URL=$(gh release view "$RELEASE_TAG" --json url --jq .url)
+          cat > latest-assets/LATEST_NOTES.md <<EOF
+          > Rolling alias pointing to versioned build [\`${RELEASE_TAG}\`](${VERSIONED_URL}) (commit \`${SHORT_SHA}\`).
+          > Browse all versioned builds on the [Releases page](https://github.com/${GITHUB_REPOSITORY}/releases).
+
+          $(cat release-assets/RELEASE_NOTES.md)
+          EOF
+
+          git tag -f "$LATEST_TAG" "$GITHUB_SHA"
+          git push -f origin "refs/tags/${LATEST_TAG}"
+
+          if gh release view "$LATEST_TAG" >/dev/null 2>&1; then
+            gh release upload "$LATEST_TAG" \
+              "latest-assets/android-camera-agent-debug.apk" \
+              "latest-assets/apk-download-qr.png" \
+              "latest-assets/SHA256SUMS.txt" \
+              --clobber
+            gh release edit "$LATEST_TAG" \
+              --title "Android Camera Agent — Latest Debug (v${VERSION_NAME} #${GITHUB_RUN_NUMBER} · ${SHORT_SHA})" \
+              --notes-file latest-assets/LATEST_NOTES.md
+          else
+            gh release create "$LATEST_TAG" \
+              "latest-assets/android-camera-agent-debug.apk" \
+              "latest-assets/apk-download-qr.png" \
+              "latest-assets/SHA256SUMS.txt" \
+              --title "Android Camera Agent — Latest Debug (v${VERSION_NAME} #${GITHUB_RUN_NUMBER} · ${SHORT_SHA})" \
+              --notes-file latest-assets/LATEST_NOTES.md \
+              --prerelease \
+              --target "$GITHUB_SHA"
+          fi
+
           {
             cat release-assets/RELEASE_NOTES.md
             echo ""
             echo "---"
-            echo "Trang Release: ${RELEASE_URL}"
+            echo "Versioned Release: ${VERSIONED_URL}"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: android-camera-agent-debug-apk
+          name: android-camera-agent-${{ steps.meta.outputs.release_tag }}-debug-apk
           path: release-assets/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
 
   server-tests:
     runs-on: ubuntu-latest
