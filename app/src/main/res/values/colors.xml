@@ -1,4 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#1565C0</color>
+
+    <!-- Brand palette (light) -->
+    <color name="brand_primary">#1559B5</color>
+    <color name="brand_on_primary">#FFFFFF</color>
+    <color name="brand_primary_container">#D7E3FF</color>
+    <color name="brand_on_primary_container">#001A40</color>
+    <color name="brand_secondary">#00796B</color>
+    <color name="brand_on_secondary">#FFFFFF</color>
+    <color name="brand_secondary_container">#B2F1E5</color>
+    <color name="brand_on_secondary_container">#00201B</color>
+
+    <!-- Connection status -->
+    <color name="status_online">#2E7D32</color>
+    <color name="status_busy">#F29900</color>
+    <color name="status_error">#C62828</color>
+    <color name="status_idle">#8A8F98</color>
+
+    <!-- Image / log panels (same in light and dark) -->
+    <color name="panel_dark">#1B1E23</color>
+    <color name="panel_text">#D5DAE1</color>
+    <color name="log_warn">#FFB74D</color>
+    <color name="log_error">#FF6E6E</color>
+
+    <!-- Log screen rows (overridden in values-night) -->
+    <color name="level_debug">#7A808A</color>
+    <color name="level_info">#1559B5</color>
+    <color name="level_warn">#C25E00</color>
+    <color name="level_error">#C62828</color>
 </resources>

@@ -120,7 +120,7 @@ class SessionManager:
                 self._pending.pop(pending.request_id, None)
             return error_result(
                 "REQUEST_TIMEOUT",
-                f"No response within {timeout}s. Device may be offline, busy, "
+                f"No response within {timeout:.1f}s. Device may be offline, busy, "
                 "or the network is slow. The command was not retried automatically.",
             )
 

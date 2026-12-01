@@ -22,6 +22,7 @@ import asyncio
 import base64
 import json
 import logging
+import time
 from typing import Any, Dict, Optional
 
 from protocol.framing import FrameDecoder, FrameEncoder, FramingError, MessageKind
@@ -47,6 +48,9 @@ _CAPTURE_KEYS = {
     "exposure_compensation",
     "timeout",
 }
+
+# Actions that change gateway-side state must go through their own method.
+_DEDICATED_ACTIONS = {"stream_start", "stream_stop"}
 
 
 def encode_result(result: Dict[str, Any]) -> Dict[str, Any]:
@@ -117,6 +121,8 @@ class ApiServer:
 
     async def _dispatch(self, content: bytes) -> Dict[str, Any]:
         req_id = None
+        method = None
+        t0 = time.monotonic()
         try:
             req = json.loads(content.decode("utf-8"))
             req_id = req.get("id")
@@ -125,9 +131,13 @@ class ApiServer:
             if not isinstance(params, dict):
                 raise ValueError("params must be an object")
             result = await self._call(method, params)
+            logger.debug(
+                "API %s id=%s done in %d ms", method, req_id, (time.monotonic() - t0) * 1000
+            )
             return {"id": req_id, "ok": True, "result": result}
         except Exception as e:
-            logger.debug("API request failed", exc_info=True)
+            logger.warning("API %s id=%s failed: %s: %s", method, req_id, type(e).__name__, e)
+            logger.debug("API failure detail", exc_info=True)
             return {
                 "id": req_id,
                 "ok": False,
@@ -148,11 +158,44 @@ class ApiServer:
             if "timeout" in kwargs:
                 kwargs["timeout"] = min(float(kwargs["timeout"]), MAX_COMMAND_TIMEOUT_S)
             return encode_result(await gw.capture(**kwargs))
+        if method == "status":
+            return encode_result(await gw.status(str(params["device_id"])))
+        if method == "preview":
+            return encode_result(
+                await gw.preview(
+                    str(params["device_id"]),
+                    max_dimension=int(params.get("max_dimension", 640)),
+                    jpeg_quality=int(params.get("jpeg_quality", 70)),
+                    timeout=min(float(params.get("timeout", 15.0)), MAX_COMMAND_TIMEOUT_S),
+                )
+            )
+        if method == "stream_start":
+            kwargs = {
+                k: params[k]
+                for k in ("fps", "max_dimension", "jpeg_quality", "duration_s", "idle_timeout_s")
+                if params.get(k) is not None
+            }
+            return encode_result(await gw.stream_start(str(params["device_id"]), **kwargs))
+        if method == "stream_frame":
+            after = params.get("after_sequence")
+            return encode_result(
+                await gw.stream_frame(
+                    str(params["device_id"]),
+                    after_sequence=int(after) if after is not None else None,
+                    wait_s=float(params.get("wait_s", 5.0)),
+                )
+            )
+        if method == "stream_stop":
+            return encode_result(await gw.stream_stop(str(params["device_id"])))
         if method == "send_command":
             timeout = min(float(params.get("timeout", 30.0)), MAX_COMMAND_TIMEOUT_S)
             cmd_params = params.get("params") or {}
             if not isinstance(cmd_params, dict):
                 raise ValueError("params.params must be an object")
+            if params.get("action") in _DEDICATED_ACTIONS:
+                raise ValueError(
+                    f"Use the '{params['action']}' API method; it keeps gateway stream state"
+                )
             return encode_result(
                 await gw.send_command(
                     str(params["device_id"]),

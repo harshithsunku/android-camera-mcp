@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Keep CPU and Wi-Fi awake while connected with the screen off -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- "Allow background running" button: asks to exempt the app from battery optimization -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <uses-feature
         android:name="android.hardware.camera"
@@ -17,7 +19,10 @@
         android:name="android.hardware.camera.autofocus"
         android:required="false" />
 
+    <!-- largeHeap: full-resolution captures decode and rotate 12+ MP bitmaps -->
     <application
+        android:name=".AgentApp"
+        android:largeHeap="true"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -30,12 +35,20 @@
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".ui.LogActivity"
+            android:exported="false"
+            android:label="@string/logs_title"
+            android:parentActivityName=".ui.MainActivity"
+            android:windowSoftInputMode="adjustResize" />
 
         <service
             android:name=".service.CameraAgentService"

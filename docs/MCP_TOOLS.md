@@ -2,23 +2,32 @@
 
 The MCP server is the AI-facing interface. Tools below match the implemented Python MCP server.
 
-## Resilience (important for agents)
+## How calls are paced (important for agents)
 
-- **Rate limiting**: minimum ~1.5s between captures per device; max 2 in-flight commands.
-- **Spam rejection**: excess requests return `RATE_LIMITED`; do not retry in a tight loop.
-- **Offline / timeout**: `DEVICE_OFFLINE` or `REQUEST_TIMEOUT` means the phone is unreachable; wait and use `camera_list` again.
+- **One at a time per phone**: the gateway queues calls for a device and runs them in arrival order. A control followed by a capture, or two parallel calls, both complete; neither fails because of the other.
+- **Capture cooldown waits instead of failing**: a capture within ~1.5 s of the previous one (or ~1 s after a failed command) waits for the remainder.
+- **Flood protection**: more than 4 waiting calls, or a wait longer than the call's timeout, returns `RATE_LIMITED`. Wait for earlier results; do not retry in a loop.
+- **Deadlines everywhere**: each command carries a deadline the phone enforces; a stuck camera is reopened after 20 s. The AI always gets an answer.
+- **Offline / timeout**: `DEVICE_OFFLINE` or `REQUEST_TIMEOUT` means the phone is unreachable or busy; wait and call `camera_list` again.
 - **Gateway down**: `GATEWAY_UNAVAILABLE` means the gateway daemon (`python main.py gateway`) is not running.
-- **No auto-retry storm**: the gateway does not re-queue failed captures.
+- **Timing line**: image and control results end with `(total … ms, queued … ms, phone … ms, transfer … ms)`.
+
+The server's MCP `instructions` tell the agent to call one tool at a time and look at each image before deciding the next action.
 
 ## Device tools
 
 ### `camera_list`
-Connected agents, online/stale status, active camera, camera ids with facing, and controls of the active camera.
+Connected agents, online/stale status, app version, state, active camera, camera ids with facing, controls of the active camera, active stream, battery and thermal status.
 
 ### `camera_info`
 Input: `device_id`
 Full capabilities: per-camera zoom range, exposure range, flash, autofocus,
-manual focus, focal lengths, max JPEG size; plus pending command count and last_seen.
+manual focus, focal lengths, max JPEG size, `features`; plus stream, queue,
+health, pending command count and last_seen.
+
+### `camera_status`
+Input: `device_id`
+Asks the phone directly: state (idle / capturing / streaming), active camera, uptime, commands handled, live-frame support, battery, charging, temperature, thermal status and stream info.
 
 ## Capture tools
 
@@ -32,10 +41,34 @@ Inputs:
 - `zoom_ratio`, `torch`, `flash_mode` (`off|auto|on`)
 - `focus_mode` (`auto|continuous`), `exposure_compensation`
 
-Returns a text line with size and camera id, plus the image. Subject to rate limits.
+Returns a text line with size, camera id and timing, plus the image.
 
 ### `camera_preview`
-One 640 px snapshot (same rate limit as capture). Not a stream.
+Inputs: `device_id`, `max_dimension` (160–1280, default 640), `jpeg_quality` (default 70).
+
+Fast low-resolution frame. Sources, in order:
+1. the newest frame of an active stream if it is under 2 s old (no phone round trip),
+2. a frame from the phone's live analysis stream (no shutter sequence, typically 100–300 ms on the phone),
+3. a small still capture, for older app versions or cameras without live frames.
+
+The text line reports `source=stream|preview_frame|capture`.
+
+## Streaming tools
+
+Streaming is temporary and opt-in.
+
+### `camera_stream_start`
+Inputs: `device_id`, `fps` (0.2–5, default 1), `max_dimension` (160–1280, default 640), `jpeg_quality` (default 70), `duration_s` (5–300, default 60), `idle_timeout_s` (5–120, default 30).
+
+The stream stops by itself after `duration_s`, when no `camera_stream_frame` call arrived for `idle_timeout_s`, when the phone gets too hot (`THERMAL_LIMIT`), or when the phone disconnects.
+
+### `camera_stream_frame`
+Inputs: `device_id`, `after_sequence` (optional), `wait_s` (default 5, max 30).
+
+Returns the newest frame. With `after_sequence`, waits for a frame newer than that sequence (pass the `sequence` of the last frame you saw). Returns `REQUEST_TIMEOUT` if no newer frame arrived in `wait_s`, `STREAM_NOT_ACTIVE` (with the stop reason) if the stream ended.
+
+### `camera_stream_stop`
+Input: `device_id`. Idempotent.
 
 ## Camera controls
 
@@ -50,16 +83,14 @@ All controls apply to the active camera. Unsupported ones return `UNSUPPORTED_CO
 | `camera_set_exposure` | EV compensation steps; omit to reset to 0 |
 | `camera_select_lens` | Switch active camera by id from `camera_info` |
 
-## Streaming
-
-Not available yet. Use `camera_preview` / `camera_capture`.
-
 ## Error codes agents should handle
 
-- `RATE_LIMITED` – slow down
-- `CAMERA_BUSY` – wait for current op
+- `RATE_LIMITED` – too many calls queued; wait for earlier results
+- `CAMERA_BUSY` – a local test capture is running on the phone
 - `DEVICE_OFFLINE` / `DEVICE_DISCONNECTED` – phone unreachable
-- `REQUEST_TIMEOUT` – slow network or stuck camera
+- `REQUEST_TIMEOUT` – slow network, stuck camera, or no new stream frame
 - `GATEWAY_UNAVAILABLE` – gateway daemon not running
+- `STREAM_NOT_ACTIVE` – no stream; call `camera_stream_start`
+- `THERMAL_LIMIT` – phone too hot to stream
 - `UNSUPPORTED_CONTROL` / `INVALID_ARGUMENT`
 - `CAPTURE_FAILED` / `CAMERA_UNAVAILABLE` / `CAMERA_PERMISSION_DENIED`

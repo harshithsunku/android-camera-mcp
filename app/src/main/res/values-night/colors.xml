@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="level_debug">#8E959F</color>
+    <color name="level_info">#ABC7FF</color>
+    <color name="level_warn">#FFB74D</color>
+    <color name="level_error">#FF6E6E</color>
+</resources>

@@ -30,21 +30,47 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
-def setup_logging(verbose: bool = False) -> None:
+def setup_logging(verbose: bool = False, log_file: str | None = None) -> None:
     # stderr only: stdout carries the MCP stdio protocol.
-    logging.basicConfig(
-        level=logging.DEBUG if verbose else logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        datefmt="%H:%M:%S",
-        stream=sys.stderr,
+    fmt = logging.Formatter(
+        "%(asctime)s.%(msecs)03d [%(levelname)s] %(name)s: %(message)s", datefmt="%H:%M:%S"
     )
+    handlers: list[logging.Handler] = [logging.StreamHandler(sys.stderr)]
+    if log_file:
+        # MCP clients often hide the server's stderr; a file keeps the trace.
+        from logging.handlers import RotatingFileHandler
+
+        Path(log_file).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
+        handlers.append(
+            RotatingFileHandler(
+                Path(log_file).expanduser(), maxBytes=2 * 1024 * 1024, backupCount=3, encoding="utf-8"
+            )
+        )
+    for h in handlers:
+        h.setFormatter(fmt)
+    logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO, handlers=handlers)
+    # The MCP SDK and asyncio are noisy at DEBUG.
+    for noisy in ("mcp", "asyncio"):
+        logging.getLogger(noisy).setLevel(logging.INFO if verbose else logging.WARNING)
 
 
-async def run_gateway(host: str, port: int, api_host: str, api_port: int) -> None:
+async def run_gateway(
+    host: str,
+    port: int,
+    api_host: str,
+    api_port: int,
+    min_capture_interval: float = 1.5,
+    max_queue: int = 4,
+) -> None:
     from gateway.api import ApiServer
     from gateway.server import GatewayServer
 
-    gateway = GatewayServer(host=host, port=port)
+    gateway = GatewayServer(
+        host=host,
+        port=port,
+        min_capture_interval_s=min_capture_interval,
+        max_queue_per_device=max_queue,
+    )
     api = ApiServer(gateway, host=api_host, port=api_port)
     await gateway.start()
     try:
@@ -73,11 +99,25 @@ def build_parser() -> argparse.ArgumentParser:
     gw.add_argument("--port", type=int, default=8765, help="Device listener TCP port")
     gw.add_argument("--api-host", default="127.0.0.1", help="Local API bind host")
     gw.add_argument("--api-port", type=int, default=8766, help="Local API TCP port")
+    gw.add_argument(
+        "--min-capture-interval",
+        type=float,
+        default=1.5,
+        help="Seconds between captures per device; early captures wait (default 1.5)",
+    )
+    gw.add_argument(
+        "--max-queue",
+        type=int,
+        default=4,
+        help="Commands allowed to wait per device before RATE_LIMITED (default 4)",
+    )
+    gw.add_argument("--log-file", default=None, help="Also write logs to this file (rotated)")
     gw.add_argument("-v", "--verbose", action="store_true", help="Debug logging")
 
     mc = sub.add_parser("mcp", help="Run the MCP stdio server (default)")
     mc.add_argument("--api-host", default="127.0.0.1", help="Gateway API host")
     mc.add_argument("--api-port", type=int, default=8766, help="Gateway API port")
+    mc.add_argument("--log-file", default=None, help="Also write logs to this file (rotated)")
     mc.add_argument("-v", "--verbose", action="store_true", help="Debug logging")
     return parser
 
@@ -87,11 +127,20 @@ def main() -> None:
     if not argv or argv[0] not in ("gateway", "mcp", "-h", "--help"):
         argv = ["mcp", *argv]
     args = build_parser().parse_args(argv)
-    setup_logging(args.verbose)
+    setup_logging(args.verbose, args.log_file)
 
     try:
         if args.command == "gateway":
-            asyncio.run(run_gateway(args.host, args.port, args.api_host, args.api_port))
+            asyncio.run(
+                run_gateway(
+                    args.host,
+                    args.port,
+                    args.api_host,
+                    args.api_port,
+                    args.min_capture_interval,
+                    args.max_queue,
+                )
+            )
         else:
             run_mcp(args.api_host, args.api_port)
     except KeyboardInterrupt:

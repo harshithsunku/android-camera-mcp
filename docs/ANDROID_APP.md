@@ -24,23 +24,56 @@ Important Camera2 areas to investigate:
 
 The exact feature set depends on Android version, OEM implementation and active camera.
 
-## App screens
+## App screen (v0.3.0)
 
-1. **Connection**
-   - Gateway host
-   - Gateway TCP port
-   - Connect/disconnect
-   - Connection status and last error
-2. **Camera**
-   - Available camera list
-   - Capability summary
-   - Manual test capture
-   - Preview while user is configuring
-3. **Agent status**
-   - Registered device ID/name
-   - Current command / stream state
-   - Last heartbeat
-   - App version
+One scrolling Material 3 screen with four cards:
+
+1. **Status**
+   - Colored state dot: grey not connected, amber connecting, green online, red waiting for gateway
+   - Online duration, connection detail, command in progress, camera errors
+   - Device ID, gateway, last contact (seconds since the last frame from the gateway)
+   - Commands ok/failed, last command with result and duration
+   - Stream state, battery / temperature / thermal status
+2. **Gateway**
+   - Host and port (locked while connected), Connect / Disconnect
+   - "Allow background running" when battery optimization is on
+3. **Camera**
+   - Last picture, including the ones the AI took, with size, camera and time
+   - Test capture
+   - Camera list with zoom range, max JPEG size, controls, and whether live frames work
+4. **Activity log**
+   - Last 200 INFO/WARN/ERROR lines of the current run (warnings orange, errors red)
+   - *All logs* opens the log screen; *Clear* empties this card only
+
+The notification shows the connection state and has a Disconnect action.
+
+**Log screen** (*All logs*): every stored row, newest first.
+- Filter by level (All / Info+ / Warn+ / Errors), *This run*, and free text (message, tag, request id).
+- New rows appear live; *Pause* freezes the list. Older rows load while scrolling.
+- Tap a row for full time, thread, session, request id, message and stack trace; *This request* shows every line of that command.
+- Menu: *Share* / *Copy* (current filter, up to 5,000 rows), *Delete all logs*.
+
+## Logs
+
+All levels (DEBUG, INFO, WARN, ERROR) are stored in SQLite: `databases/logs.db`, table `logs`.
+
+| Column | Meaning |
+|---|---|
+| `id` | autoincrement, also the upload order |
+| `ts` | epoch ms |
+| `level` | `android.util.Log` priority: 3 DEBUG, 4 INFO, 5 WARN, 6 ERROR |
+| `tag`, `message`, `stack` | log line; `stack` holds the exception stack trace |
+| `request_id` | `req-…` taken from the message, so one command can be traced |
+| `session` | random id per app process run |
+| `thread` | thread name |
+| `synced` | 0 until uploaded (for the future server sync) |
+
+- Lines are written in batches every ~300 ms on a background thread; a failed write never affects the app.
+- Retention: 7 days, at most 100,000 rows (oldest deleted first, synced or not).
+- `LogStore.unsynced(limit)` and `LogStore.markSynced(ids)` are ready for an uploader; nothing uploads yet.
+- Crash: an uncaught exception is written to `files/logs/crash.txt` (a dying process cannot be trusted to finish a database write). The next launch imports it into the database (tag `Crash`, level ERROR, report in `stack`) and shows it once in a dialog.
+- Logcat still gets every line, tags start with `CamAgent.` (`adb logcat -s 'CamAgent.*'`).
+- Debug builds can pull the database: `adb exec-out run-as com.androidcameramcp.agent.debug cat databases/logs.db > logs.db` (close the app first, or also pull `logs.db-wal`).
 
 ## Permissions and lifecycle
 

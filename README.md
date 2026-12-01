@@ -22,7 +22,9 @@ Android Camera MCP connects a **Kotlin / CameraX Android foreground service agen
 - **Screen-Off & Background Capture**: CameraX is bound to an Android `LifecycleService` foreground service (`FOREGROUND_SERVICE_TYPE_CAMERA`) with wake and Wi-Fi locks so the phone keeps answering capture requests with the screen off or after rotation.
 - **LLM-Ready Smart Downscaling & Upright Rotation**: Captures default to `1600px` on the long edge (`640px` for `camera_preview`) with upright pixel rotation (no broken EXIF orientation), plus `max_dimension=0` for full sensor resolution.
 - **Per-Camera Hardware Controls**: Advertises real capabilities per physical/logical camera — zoom ratio (including ultra-wide `<1.0x`), torch, flash, autofocus, Camera2 manual focus distance, and EV steps.
-- **Built-In Resilience**: Connection-scoped device registry, mutex-serialized JSON+JPEG framing, 10s heartbeats with ack, exponential backoff reconnect, and server-side rate limiting.
+- **Built-In Resilience**: Connection-scoped device registry, mutex-serialized JSON+JPEG framing, 10s heartbeats with ack, exponential backoff reconnect (immediate when Wi-Fi returns), per-device FIFO command queue, per-command deadlines enforced on the phone, and a capture watchdog that reopens a stuck camera.
+- **Fast Preview & Temporary Streaming**: `camera_preview` grabs a frame from the live camera feed without the still-capture sequence; `camera_stream_*` pushes low-FPS frames that stop on duration, idle timeout, thermal limit or disconnect.
+- **Traceable**: every command is logged on the phone (SQLite log database with a log screen, crash report) and on the gateway with request ID and queue / phone / transfer timing.
 - **One-Scan APK Releases**: Every build is compiled and tested in GitHub Actions with an auto-generated **QR code**, SHA-256 checksum, and Release Notes.
 
 ---
@@ -42,7 +44,7 @@ Android Camera MCP connects a **Kotlin / CameraX Android foreground service agen
 flowchart LR
     A["Android Camera Agent<br/>(Kotlin + CameraX LifecycleService)<br/>Capture & Hardware Controls"]
     B["Camera Gateway Daemon<br/>(python main.py gateway)<br/>TCP :8765 & Local API 127.0.0.1:8766"]
-    C["MCP Server (stdio)<br/>(python main.py mcp)<br/>10 Typed Camera Tools"]
+    C["MCP Server (stdio)<br/>(python main.py mcp)<br/>14 Typed Camera Tools"]
     D["AI Agents / MCP Clients<br/>(Claude Desktop, Cursor, Kiro)"]
 
     A -- "Persistent TCP :8765<br/>Framed JSON + Binary JPEG" --> B
@@ -123,14 +125,18 @@ Add `android-camera` to your MCP client configuration:
 
 ## Available MCP Tools
 
-The MCP server exposes **10 tools** via `FastMCP`:
+The MCP server exposes **14 tools** via `FastMCP`:
 
 | Category | Tool | Description | Key Parameters |
 | :--- | :--- | :--- | :--- |
-| **Discovery** | `camera_list` | List connected Android agents, online/stale status, active camera, and available lenses | — |
-| **Discovery** | `camera_info` | Inspect per-camera capabilities (zoom/EV ranges, flash, manual focus) and pending commands | `device_id` |
+| **Discovery** | `camera_list` | List connected Android agents, online/stale status, active camera, lenses, stream, battery/thermal | — |
+| **Discovery** | `camera_info` | Inspect per-camera capabilities (zoom/EV ranges, flash, manual focus), features, queue and pending commands | `device_id` |
+| **Discovery** | `camera_status` | Live phone state: idle/capturing/streaming, battery, temperature, thermal status, uptime | `device_id` |
 | **Capture** | `camera_capture` | Capture an upright JPEG still (`1600px` long edge default; `0` = full sensor) and return MCP `ImageContent` | `device_id`, `camera_id`, `max_dimension`, `width`, `height`, `jpeg_quality`, `zoom_ratio`, `torch`, `flash_mode`, `focus_mode`, `exposure_compensation` |
-| **Capture** | `camera_preview` | Capture a fast low-resolution snapshot (`640px` long edge) for framing checks | `device_id`, `jpeg_quality` |
+| **Capture** | `camera_preview` | Fast low-resolution frame from the live feed (`640px` default) for framing checks | `device_id`, `max_dimension`, `jpeg_quality` |
+| **Stream** | `camera_stream_start` | Start a temporary low-FPS stream with duration and idle auto-stop | `device_id`, `fps`, `max_dimension`, `jpeg_quality`, `duration_s`, `idle_timeout_s` |
+| **Stream** | `camera_stream_frame` | Newest stream frame; optionally wait for one newer than `after_sequence` | `device_id`, `after_sequence`, `wait_s` |
+| **Stream** | `camera_stream_stop` | Stop the stream (idempotent) | `device_id` |
 | **Controls** | `camera_set_zoom` | Set zoom ratio on the active camera (clamped to supported bounds, including ultra-wide `<1.0x`) | `device_id`, `zoom_ratio` |
 | **Controls** | `camera_set_torch` | Toggle continuous flashlight/torch on or off | `device_id`, `enabled` |
 | **Controls** | `camera_set_flash` | Set flash mode for subsequent captures | `device_id`, `mode` (`off` \| `auto` \| `on`) |
@@ -142,12 +148,25 @@ The MCP server exposes **10 tools** via `FastMCP`:
 
 | Command | Options | Description |
 | :--- | :--- | :--- |
-| `python main.py gateway` | `--host 0.0.0.0`, `--port 8765`, `--api-host 127.0.0.1`, `--api-port 8766`, `-v` | Run the persistent TCP device gateway and local control API |
-| `python main.py mcp` | `--api-host 127.0.0.1`, `--api-port 8766`, `-v` | Run the MCP `stdio` server (default subcommand) |
+| `python main.py gateway` | `--host 0.0.0.0`, `--port 8765`, `--api-host 127.0.0.1`, `--api-port 8766`, `--min-capture-interval 1.5`, `--max-queue 4`, `--log-file PATH`, `-v` | Run the persistent TCP device gateway and local control API |
+| `python main.py mcp` | `--api-host 127.0.0.1`, `--api-port 8766`, `--log-file PATH`, `-v` | Run the MCP `stdio` server (default subcommand) |
 
-### Rate Limiting & Error Handling
-- **Capture cooldown**: ~1.5s minimum between captures per device; bursts return `RATE_LIMITED`.
-- **Structured errors**: `GATEWAY_UNAVAILABLE`, `DEVICE_OFFLINE`, `REQUEST_TIMEOUT`, `CAMERA_BUSY`, `UNSUPPORTED_CONTROL`, `INVALID_ARGUMENT` — AI agents never hang on an unreachable phone.
+### Pacing & Error Handling
+- **Queue, not reject**: calls for one phone run one at a time in arrival order; a capture within ~1.5s of the previous one waits for the cooldown. Only more than 4 waiting calls return `RATE_LIMITED`.
+- **Deadlines**: each command carries `timeout_ms`; the phone abandons work past it, and a still that never arrives (20s) makes the phone reopen the camera.
+- **Structured errors**: `GATEWAY_UNAVAILABLE`, `DEVICE_OFFLINE`, `REQUEST_TIMEOUT`, `CAMERA_BUSY`, `UNSUPPORTED_CONTROL`, `INVALID_ARGUMENT`, `STREAM_NOT_ACTIVE`, `THERMAL_LIMIT` — AI agents never hang on an unreachable phone.
+
+### Debugging slow or failed calls
+- **Phone**: the *Activity log* card shows each command (`-> capture [req-…]`, `<- capture [req-…] OK 975ms (wait 0, camera 820, encode 140)`), reconnects and camera errors. Every line (DEBUG to ERROR) is stored in an on-phone SQLite database; *All logs* opens a log screen with level / text / request-id filters, live updates and Share/Copy. A crash report is imported into the same database and shown on the next launch. `adb logcat -s 'CamAgent.*'` shows the same lines.
+- **Gateway**: one line per command with the same request ID and `total / queue / device / transfer` times. Add `--log-file gateway.log`, and `-v` for frame-level detail.
+- **MCP server**: one line per tool call. Use `"args": [".../main.py", "mcp", "--log-file", ".../mcp.log"]` in the client config, since MCP clients often hide stderr.
+
+### LAN security
+There is no pairing or authentication (ADR-008). Anyone who can reach port `8765` can register a fake camera, so:
+- Run the gateway only on a trusted home/lab network.
+- Allow `8765` on the private network profile only. Windows: `netsh advfirewall firewall add rule name="Camera Gateway" dir=in action=allow protocol=TCP localport=8765 profile=private`.
+- Keep the local API on `127.0.0.1:8766` (the default). Do not bind it to `0.0.0.0`.
+- Do not forward either port on the router.
 
 ---
 
@@ -175,7 +194,7 @@ pip install -r requirements.txt pytest
 python -m pytest -q
 ```
 
-Tests verify frame decoding, reconnect race handling, slow/late JPEG correlation, framing-error recovery, and local Gateway API roundtrips over real TCP sockets.
+Tests verify frame decoding, reconnect race handling, slow/late JPEG correlation, framing-error recovery, the FIFO queue and its overflow limit, stream frames/stop, preview fallback for older apps, and local Gateway API roundtrips over real TCP sockets.
 
 ---
 
@@ -187,11 +206,12 @@ android-camera-mcp/
 │   └── android-apk.yml       # CI: Android APK build, QR Release & Python server tests
 ├── app/                      # Android Camera Agent (Kotlin, CameraX, LifecycleService)
 │   └── src/main/java/com/androidcameramcp/agent/
-│       ├── agent/            # Registration, 10s heartbeat & serialized command dispatcher
-│       ├── camera/           # CameraX / Camera2 capability discovery, controls & JPEG encoder
-│       ├── service/          # Foreground LifecycleService owning camera, wake & Wi-Fi locks
-│       ├── transport/        # Framed TCP client with write mutex & backoff reconnect
-│       └── ui/               # MainActivity connection & status UI
+│       ├── agent/            # Registration, heartbeat + health, command dispatch with deadlines, frame streamer
+│       ├── camera/           # CameraX stills + live analysis frames, Camera2 capabilities, controls, JPEG encoder
+│       ├── log/              # TraceLog + LogStore: logcat, SQLite log database, crash report
+│       ├── service/          # Foreground LifecycleService owning camera, wake/Wi-Fi locks, network callback
+│       ├── transport/        # Framed TCP client with write mutex & network-aware backoff reconnect
+│       └── ui/               # MainActivity: status, gateway, camera and activity-log cards
 ├── server/                   # Python Camera Gateway + MCP Server
 │   ├── main.py               # CLI entrypoint (`gateway` and `mcp` subcommands)
 │   ├── gateway/              # TCP listener, connections, registry, sessions, rate limit, local API
@@ -221,8 +241,9 @@ android-camera-mcp/
 
 - [x] **Phase 0 & 1**: End-to-end LAN snapshot pipeline (`Android → TCP → Gateway → MCP → Image`)
 - [x] **Phase 2**: Per-camera capability discovery, zoom/torch/flash/focus/exposure/lens controls, foreground `LifecycleService`, decoupled gateway daemon, automated server tests, and CI QR APK Releases (`v0.2.0`)
-- [ ] **Phase 3**: Bounded low-FPS temporary preview streaming
-- [ ] **Phase 4**: Device pairing tokens & LAN authentication
+- [x] **Phase 3** (`v0.3.0`): Live-frame `camera_preview`, bounded low-FPS temporary streaming, battery/thermal reporting
+- [x] **Phase 4 (reliability part)** (`v0.3.0`): FIFO command queue, phone-side deadlines, capture watchdog, network-aware reconnect, trace logging, redesigned Material 3 app UI
+- [ ] **Phase 4 (security part)**: Device pairing tokens (deferred, ADR-008)
 - [ ] **Phase 5**: mDNS/NSD automatic gateway discovery, multi-device presets, and signed releases
 
 ---

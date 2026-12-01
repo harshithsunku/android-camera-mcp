@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.AndroidCameraMCP" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">#ABC7FF</item>
+        <item name="colorOnPrimary">#002F65</item>
+        <item name="colorPrimaryContainer">#00458E</item>
+        <item name="colorOnPrimaryContainer">#D7E3FF</item>
+        <item name="colorSecondary">#84D5C8</item>
+        <item name="colorOnSecondary">#003731</item>
+        <item name="colorSecondaryContainer">#005048</item>
+        <item name="colorOnSecondaryContainer">#A0F2E4</item>
+    </style>
+</resources>

@@ -1,17 +1,87 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Android Camera Agent</string>
-    <string name="gateway_host_hint">Gateway host (e.g. 192.168.1.10)</string>
-    <string name="gateway_port_hint">Port (default 8765)</string>
+    <string name="app_title">Camera Agent</string>
+
+    <!-- Status card -->
+    <string name="status_title">Status</string>
+    <string name="status_stopped">Not connected</string>
+    <string name="status_starting">Opening camera…</string>
+    <string name="status_connecting">Connecting…</string>
+    <string name="status_connected">Connected, registering…</string>
+    <string name="status_online">Online</string>
+    <string name="status_waiting">Waiting for gateway</string>
+    <string name="status_disconnected">Disconnected</string>
+    <string name="label_device">Device</string>
+    <string name="label_gateway">Gateway</string>
+    <string name="label_last_contact">Last contact</string>
+    <string name="label_commands">Commands</string>
+    <string name="label_last_command">Last command</string>
+    <string name="label_stream">Stream</string>
+    <string name="label_phone">Phone</string>
+    <string name="online_for">online %1$s</string>
+    <string name="seconds_ago">%1$d s ago</string>
+    <string name="commands_count">%1$d ok · %2$d failed</string>
+    <string name="busy_now">Working: %1$s</string>
+    <string name="stream_off">off</string>
+
+    <!-- Gateway card -->
+    <string name="gateway_title">Gateway</string>
+    <string name="gateway_host_hint">Gateway host (PC LAN IP)</string>
+    <string name="gateway_port_hint">Port</string>
+    <string name="gateway_help">Run \"python main.py gateway\" on the PC, then enter its LAN IP. The phone keeps working with the screen off.</string>
     <string name="connect">Connect</string>
     <string name="disconnect">Disconnect</string>
-    <string name="status_disconnected">Disconnected</string>
-    <string name="status_connecting">Connecting…</string>
-    <string name="status_connected">Connected</string>
-    <string name="status_registered">Registered</string>
-    <string name="capture_test">Test Capture</string>
+    <string name="battery_optimization">Allow background running</string>
+    <string name="battery_optimization_help">Battery optimization is on. Android may stop the agent in the background.</string>
+    <string name="error_host">Enter the gateway host</string>
+    <string name="error_port">Port must be 1–65535</string>
+
+    <!-- Camera card -->
+    <string name="camera_title">Camera</string>
+    <string name="capture_test">Test capture</string>
+    <string name="capturing">Capturing…</string>
+    <string name="no_image">No picture yet.\nImages taken by the AI appear here.</string>
+    <string name="cameras_empty">Camera details appear after Connect.</string>
+    <string name="connect_first">Press Connect first: the camera runs in the agent service.</string>
+
+    <!-- Log card -->
+    <string name="log_title">Activity log</string>
+    <string name="log_open_all">All logs</string>
+    <string name="log_copy">Copy</string>
+    <string name="log_share">Share</string>
+    <string name="log_clear">Clear</string>
+    <string name="log_empty">No events yet.</string>
+    <string name="log_copied">Log copied</string>
+
+    <!-- Log screen -->
+    <string name="logs_title">Logs</string>
+    <string name="back">Back</string>
+    <string name="logs_search_hint">Search message, tag or request id</string>
+    <string name="logs_level_all">All</string>
+    <string name="logs_level_info">Info+</string>
+    <string name="logs_level_warn">Warn+</string>
+    <string name="logs_level_error">Errors</string>
+    <string name="logs_this_session">This run</string>
+    <string name="logs_count">%1$,d rows stored · showing %2$,d</string>
+    <string name="logs_paused">paused</string>
+    <string name="logs_pause">Pause</string>
+    <string name="logs_resume">Resume</string>
+    <string name="logs_empty">No log rows match.</string>
+    <string name="logs_jump_newest">Newest</string>
+    <string name="logs_clear_all">Delete all logs</string>
+    <string name="logs_clear_confirm">Delete every stored log row on this phone? This cannot be undone.</string>
+    <string name="logs_close">Close</string>
+    <string name="logs_filter_request">This request</string>
+    <string name="crash_title">The app stopped last time</string>
+    <string name="crash_copy">Copy report</string>
+    <string name="crash_dismiss">Dismiss</string>
+
     <string name="permission_camera_rationale">Camera access is required so this phone can act as a remote camera for AI agents on your local network.</string>
     <string name="notification_channel_name">Camera Agent</string>
     <string name="notification_title">Camera Agent active</string>
-    <string name="notification_text">Listening for capture requests from the gateway</string>
+    <string name="notification_text">Starting…</string>
+    <string name="notification_online">Online · %1$s</string>
+    <string name="notification_connecting">Connecting to %1$s…</string>
+    <string name="notification_reconnecting">Gateway %1$s unreachable, retrying…</string>
 </resources>

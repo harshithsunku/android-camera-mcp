@@ -28,6 +28,8 @@ class DeviceInfo:
     state: str = "idle"
     camera_id: Optional[str] = None
     stream_id: Optional[str] = None
+    # Battery / thermal snapshot from the latest heartbeat.
+    health: Dict[str, Any] = field(default_factory=dict)
     connection: Optional[DeviceConnection] = field(default=None, repr=False)
 
     def touch(self) -> None:
@@ -44,6 +46,7 @@ class DeviceInfo:
             "state": self.state,
             "camera_id": self.camera_id,
             "stream_id": self.stream_id,
+            "health": self.health,
             "connected_at": self.connected_at,
             "last_seen": self.last_seen,
         }
@@ -106,6 +109,8 @@ class DeviceRegistry:
         camera_id: Optional[str] = None,
         stream_id: Optional[str] = None,
         capabilities: Optional[Dict[str, Any]] = None,
+        health: Optional[Dict[str, Any]] = None,
+        clear_stream: bool = False,
     ) -> None:
         async with self._lock:
             dev = await self._current(device_id, connection)
@@ -117,8 +122,12 @@ class DeviceRegistry:
                 dev.camera_id = camera_id
             if stream_id is not None:
                 dev.stream_id = stream_id
+            if clear_stream:
+                dev.stream_id = None
             if capabilities is not None:
                 dev.capabilities = capabilities
+            if health is not None:
+                dev.health = health
             dev.touch()
 
     async def touch(

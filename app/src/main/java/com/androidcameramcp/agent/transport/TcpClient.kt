@@ -1,18 +1,19 @@
 package com.androidcameramcp.agent.transport
 
 import android.os.SystemClock
-import android.util.Log
+import com.androidcameramcp.agent.log.TraceLog
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.BufferedOutputStream
@@ -36,6 +37,8 @@ import kotlin.random.Random
  *   [READ_TIMEOUT_MS] the connection is treated as dead and re-opened,
  *   instead of waiting for TCP keepalive (which can take hours).
  * - A framing error closes the socket; the reconnect starts a clean stream.
+ * - Reconnect uses exponential backoff with jitter, but [kickReconnect]
+ *   (called when the network comes back) skips the remaining wait.
  */
 class TcpClient(
     private val scope: CoroutineScope,
@@ -44,7 +47,7 @@ class TcpClient(
 ) {
     enum class State { DISCONNECTED, CONNECTING, CONNECTED, REGISTERED }
 
-    private val tag = "TcpClient"
+    private val tag = "Tcp"
     private val encoder = FrameEncoder()
     private val writeMutex = Mutex()
 
@@ -54,10 +57,18 @@ class TcpClient(
     @Volatile private var socket: Socket? = null
     @Volatile private var output: OutputStream? = null
     @Volatile private var running = false
+    @Volatile private var wake: CompletableDeferred<Unit>? = null
+    @Volatile private var kickRequested = false
     private var loopJob: Job? = null
 
     @Volatile var state: State = State.DISCONNECTED
         private set
+
+    /** elapsedRealtime of the last frame received from the gateway. */
+    @Volatile var lastRxAt: Long = 0L
+        private set
+
+    val isConnected: Boolean get() = state == State.CONNECTED || state == State.REGISTERED
 
     fun connect(host: String, port: Int) {
         running = true
@@ -70,6 +81,7 @@ class TcpClient(
         running = false
         loopJob?.cancel()
         loopJob = null
+        // Close synchronously: the caller may cancel our scope right after.
         closeQuietly(socket)
         setState(State.DISCONNECTED, null)
     }
@@ -78,11 +90,25 @@ class TcpClient(
         if (state == State.CONNECTED) setState(State.REGISTERED, "Registered with gateway")
     }
 
+    /** Skip the current reconnect backoff (e.g. Wi-Fi just came back). */
+    fun kickReconnect() {
+        if (!running || isConnected) return
+        kickRequested = true
+        wake?.complete(Unit)
+    }
+
+    /** Close the current socket; the loop reconnects. */
+    fun dropConnection(reason: String) {
+        val s = socket ?: return
+        TraceLog.w(tag, "Dropping connection: $reason")
+        closeQuietly(s)
+    }
+
     suspend fun sendJson(obj: JSONObject) {
         send(encoder.encodeJson(obj.toString().toByteArray(Charsets.UTF_8)))
     }
 
-    /** Write a JSON response and the JPEG payload that belongs to it, back to back. */
+    /** Write a JSON header and the JPEG payload that belongs to it, back to back. */
     suspend fun sendJsonThenJpeg(obj: JSONObject, jpeg: ByteArray) {
         send(
             encoder.encodeJson(obj.toString().toByteArray(Charsets.UTF_8)),
@@ -109,18 +135,25 @@ class TcpClient(
 
     private suspend fun runLoop(host: String, port: Int) {
         var backoffMs = INITIAL_BACKOFF_MS
+        var attempt = 0
         while (running && currentCoroutineContext().isActive) {
-            setState(State.CONNECTING, "Connecting to $host:$port…")
+            attempt++
+            setState(State.CONNECTING, "Connecting to $host:$port (attempt $attempt)…")
             val s = Socket()
             var reason: String
+            val t0 = SystemClock.elapsedRealtime()
             try {
                 s.tcpNoDelay = true
                 s.keepAlive = true
+                s.sendBufferSize = SEND_BUFFER_BYTES
                 s.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
                 s.soTimeout = READ_TIMEOUT_MS
                 socket = s
                 output = BufferedOutputStream(s.getOutputStream(), 64 * 1024)
                 backoffMs = INITIAL_BACKOFF_MS
+                attempt = 0
+                lastRxAt = SystemClock.elapsedRealtime()
+                TraceLog.i(tag, "Connected to $host:$port in ${SystemClock.elapsedRealtime() - t0} ms")
                 setState(State.CONNECTED, "TCP connected")
                 readLoop(s.getInputStream())
                 reason = "Gateway closed the connection"
@@ -129,7 +162,6 @@ class TcpClient(
                 throw e
             } catch (e: Exception) {
                 reason = e.message ?: e.javaClass.simpleName
-                if (running) Log.w(tag, "Connection error: $reason")
             } finally {
                 if (socket === s) {
                     output = null
@@ -140,10 +172,20 @@ class TcpClient(
             // Stopped, or replaced by a newer connect() call.
             if (!running || !currentCoroutineContext().isActive) break
 
-            val waitMs = backoffMs + Random.nextLong(0, backoffMs / 4 + 1)
+            val waitMs = if (kickRequested) 0L else backoffMs + Random.nextLong(0, backoffMs / 4 + 1)
+            TraceLog.w(tag, "Disconnected: $reason. Retry in ${waitMs} ms")
             setState(State.DISCONNECTED, "$reason. Reconnecting in ${(waitMs + 500) / 1000}s")
-            delay(waitMs)
-            backoffMs = min(backoffMs * 2, MAX_BACKOFF_MS)
+            val w = CompletableDeferred<Unit>()
+            wake = w
+            val kicked = kickRequested || withTimeoutOrNull(waitMs) { w.await(); true } == true
+            wake = null
+            kickRequested = false
+            if (kicked) {
+                TraceLog.i(tag, "Network change: reconnecting now")
+                backoffMs = INITIAL_BACKOFF_MS
+            } else {
+                backoffMs = min(backoffMs * 2, MAX_BACKOFF_MS)
+            }
         }
     }
 
@@ -164,6 +206,7 @@ class TcpClient(
                 throw IOException("No data from gateway for ${READ_TIMEOUT_MS / 1000}s")
             }
             if (n < 0) return
+            lastRxAt = SystemClock.elapsedRealtime()
             decoder.feed(buf, 0, n)
             while (true) {
                 val (kind, content) = decoder.decodeOne() ?: break
@@ -171,7 +214,7 @@ class TcpClient(
                 val json = try {
                     JSONObject(String(content, Charsets.UTF_8))
                 } catch (e: JSONException) {
-                    Log.w(tag, "Bad JSON from gateway: ${e.message}")
+                    TraceLog.w(tag, "Bad JSON from gateway: ${e.message}")
                     continue
                 }
                 onControlMessage(json)
@@ -198,5 +241,7 @@ class TcpClient(
         private const val MAX_WRITE_STALL_MS = 120_000L
         private const val INITIAL_BACKOFF_MS = 1_000L
         private const val MAX_BACKOFF_MS = 30_000L
+        // Large JPEGs leave the app faster with a bigger kernel buffer.
+        private const val SEND_BUFFER_BYTES = 512 * 1024
     }
 }

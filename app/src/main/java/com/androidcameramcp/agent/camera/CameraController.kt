@@ -8,7 +8,8 @@ import android.graphics.Matrix
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
 import android.os.Build
-import android.util.Log
+import android.os.SystemClock
+import android.util.Size
 import android.view.OrientationEventListener
 import android.view.Surface
 import androidx.camera.camera2.interop.Camera2CameraControl
@@ -18,28 +19,37 @@ import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.CameraState
 import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.concurrent.futures.await
 import androidx.lifecycle.LifecycleOwner
+import com.androidcameramcp.agent.log.TraceLog
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** A camera operation failed with a protocol error code. */
@@ -95,9 +105,15 @@ data class CameraCaps(
 /**
  * CameraX wrapper with per-camera capability discovery and controls.
  *
+ * Two use cases are bound:
+ * - ImageCapture for full-quality stills.
+ * - ImageAnalysis (~1280x960 YUV) for fast preview frames and streaming. If a
+ *   camera cannot run both, it falls back to ImageCapture only and preview
+ *   frames are reported as unavailable.
+ *
  * Camera ids are CameraX/Camera2 logical camera ids. Only cameras that CameraX
  * can open are reported, so every reported id can actually be selected.
- * Must be used from the main thread (CameraX binding requirement).
+ * Lifecycle and control calls must come from the main thread.
  */
 @androidx.annotation.OptIn(markerClass = [ExperimentalCamera2Interop::class])
 class CameraController(
@@ -105,24 +121,50 @@ class CameraController(
     private val executor: Executor,
     private val onCameraError: (String) -> Unit = {},
 ) {
-    private val tag = "CameraController"
+    private val tag = "Camera"
     private var provider: ProcessCameraProvider? = null
     private var lifecycleOwner: LifecycleOwner? = null
     private var camera: Camera? = null
     private var imageCapture: ImageCapture? = null
+    @Volatile private var imageAnalysis: ImageAnalysis? = null
+    private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "camera-frames")
+    }
     private var flashMode: Int = ImageCapture.FLASH_MODE_OFF
-    private var targetRotation: Int = Surface.ROTATION_0
+    @Volatile private var targetRotation: Int = Surface.ROTATION_0
     private var orientationListener: OrientationEventListener? = null
 
-    var activeCameraId: String? = null
+    /** One-shot frame request (preview_frame). Runs on the analysis thread. */
+    private val pendingGrab = AtomicReference<((ImageProxy) -> Unit)?>(null)
+
+    /** Continuous frame consumer while streaming. Runs on the analysis thread. */
+    @Volatile private var frameSink: ((ImageProxy) -> Unit)? = null
+
+    @Volatile var activeCameraId: String? = null
         private set
+
+    /** True when the active camera delivers live frames (preview_frame / stream). */
+    val previewFramesAvailable: Boolean get() = imageAnalysis != null
 
     data class CaptureResult(
         val jpeg: ByteArray,
         val width: Int,
         val height: Int,
         val cameraId: String?,
+        val captureMs: Long = 0,
+        val encodeMs: Long = 0,
     )
+
+    private val analyzer = ImageAnalysis.Analyzer { image ->
+        try {
+            pendingGrab.getAndSet(null)?.invoke(image)
+            frameSink?.invoke(image)
+        } catch (t: Throwable) {
+            TraceLog.e(tag, "Frame handler failed", t)
+        } finally {
+            image.close()
+        }
+    }
 
     // ---- Lifecycle ----
 
@@ -147,6 +189,8 @@ class CameraController(
     fun stop() {
         orientationListener?.disable()
         orientationListener = null
+        frameSink = null
+        pendingGrab.set(null)
         val owner = lifecycleOwner
         camera?.let { cam ->
             try {
@@ -155,9 +199,40 @@ class CameraController(
             }
             if (owner != null) cam.cameraInfo.cameraState.removeObservers(owner)
         }
+        imageAnalysis?.clearAnalyzer()
         provider?.unbindAll()
         camera = null
         imageCapture = null
+        imageAnalysis = null
+        TraceLog.i(tag, "Camera closed")
+    }
+
+    /** Free the frame thread. Call once, when the owner is destroyed. */
+    fun release() {
+        analysisExecutor.shutdown()
+    }
+
+    /**
+     * Drop the current binding so the next command reopens the camera.
+     * Used when the camera stops answering.
+     */
+    fun invalidate(reason: String) {
+        TraceLog.w(tag, "Reopening camera on next command: $reason")
+        val owner = lifecycleOwner
+        camera?.let { cam -> if (owner != null) cam.cameraInfo.cameraState.removeObservers(owner) }
+        imageAnalysis?.clearAnalyzer()
+        try {
+            provider?.unbindAll()
+        } catch (e: Exception) {
+            TraceLog.w(tag, "unbindAll failed", e)
+        }
+        camera = null
+        imageCapture = null
+        imageAnalysis = null
+    }
+
+    fun setFrameSink(sink: ((ImageProxy) -> Unit)?) {
+        frameSink = sink
     }
 
     private fun startOrientationListener() {
@@ -174,6 +249,7 @@ class CameraController(
                 if (rotation != targetRotation) {
                     targetRotation = rotation
                     imageCapture?.targetRotation = rotation
+                    imageAnalysis?.targetRotation = rotation
                 }
             }
         }
@@ -187,11 +263,14 @@ class CameraController(
                 INVALID_ARGUMENT,
                 "Unknown camera_id '$id'. Available: ${p.availableCameraInfos.map { idOf(it) }}",
             )
+        val t0 = SystemClock.elapsedRealtime()
 
         camera?.cameraInfo?.cameraState?.removeObservers(owner)
+        imageAnalysis?.clearAnalyzer()
         p.unbindAll()
         camera = null
         imageCapture = null
+        imageAnalysis = null
 
         val ic = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
@@ -199,22 +278,67 @@ class CameraController(
             .setFlashMode(if (info.hasFlashUnit()) flashMode else ImageCapture.FLASH_MODE_OFF)
             .setTargetRotation(targetRotation)
             .build()
+        val ia = ImageAnalysis.Builder()
+            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+            .setResolutionSelector(
+                ResolutionSelector.Builder()
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            ANALYSIS_SIZE,
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
+                        )
+                    )
+                    .build()
+            )
+            .setTargetRotation(targetRotation)
+            .build()
         val selector = CameraSelector.Builder()
             .addCameraFilter { infos -> infos.filter { idOf(it) == id } }
             .build()
 
-        val cam = p.bindToLifecycle(owner, selector, ic)
+        val cam = try {
+            ia.setAnalyzer(analysisExecutor, analyzer)
+            p.bindToLifecycle(owner, selector, ic, ia).also { imageAnalysis = ia }
+        } catch (e: Exception) {
+            // Some cameras cannot run stills and a YUV stream together.
+            TraceLog.w(tag, "Camera $id: live frames unavailable (${e.message}); stills only")
+            ia.clearAnalyzer()
+            p.unbindAll()
+            p.bindToLifecycle(owner, selector, ic)
+        }
+
+        var lastType: CameraState.Type? = null
         cam.cameraInfo.cameraState.observe(owner) { state ->
+            if (state.type != lastType) {
+                lastType = state.type
+                TraceLog.d(tag, "Camera $id state ${state.type}")
+            }
             state.error?.let { err ->
-                val msg = "Camera $id error code ${err.code}"
-                Log.w(tag, msg, err.cause)
+                val msg = "Camera $id error: ${errorName(err.code)}"
+                TraceLog.w(tag, msg, err.cause)
                 onCameraError(msg)
             }
         }
         camera = cam
         imageCapture = ic
         activeCameraId = id
-        Log.i(tag, "Camera bound id=$id")
+        val res = imageAnalysis?.resolutionInfo?.resolution
+        TraceLog.i(
+            tag,
+            "Camera $id bound in ${SystemClock.elapsedRealtime() - t0} ms" +
+                (res?.let { ", live frames ${it.width}x${it.height}" } ?: ", stills only"),
+        )
+    }
+
+    private fun errorName(code: Int): String = when (code) {
+        CameraState.ERROR_CAMERA_IN_USE -> "in use by another app"
+        CameraState.ERROR_MAX_CAMERAS_IN_USE -> "too many cameras open"
+        CameraState.ERROR_OTHER_RECOVERABLE_ERROR -> "recoverable error"
+        CameraState.ERROR_STREAM_CONFIG -> "stream configuration failed"
+        CameraState.ERROR_CAMERA_DISABLED -> "disabled by policy"
+        CameraState.ERROR_CAMERA_FATAL_ERROR -> "fatal error"
+        CameraState.ERROR_DO_NOT_DISTURB_MODE_ENABLED -> "do-not-disturb blocks camera"
+        else -> "code $code"
     }
 
     private fun defaultCameraId(p: ProcessCameraProvider): String? {
@@ -242,6 +366,7 @@ class CameraController(
             put("cameras", JSONArray(all.map { it.toJson() }))
             put("active_camera_id", activeCameraId ?: JSONObject.NULL)
             put("image_formats", JSONArray(listOf("jpeg")))
+            put("preview_frames", previewFramesAvailable)
             // Top-level controls/ranges describe the active camera only.
             put("controls", JSONArray(active?.controls.orEmpty()))
             if (active != null) {
@@ -429,11 +554,16 @@ class CameraController(
      */
     private suspend fun <T> ListenableFuture<T>.awaitSafely(timeoutMs: Long = 3_000): T? =
         try {
-            withTimeoutOrNull(timeoutMs) { await() }
+            // Many control futures are ListenableFuture<Void> and complete with null,
+            // so track completion separately from the value.
+            var done = false
+            val value = withTimeoutOrNull(timeoutMs) { await().also { done = true } }
+            if (!done) TraceLog.w(tag, "Camera control did not finish within $timeoutMs ms")
+            value
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(tag, "Camera control did not complete: ${e.message}")
+            TraceLog.w(tag, "Camera control did not complete: ${e.message}")
             null
         }
 
@@ -443,33 +573,133 @@ class CameraController(
      * Capture a still. The result fits within maxWidth x maxHeight (either may
      * be null), keeps the aspect ratio, is never upscaled, and has the pixels
      * rotated upright so it does not depend on EXIF orientation.
+     *
+     * If the camera does not deliver within [CAPTURE_TIMEOUT_MS], the binding
+     * is dropped so the next command reopens the camera instead of hanging.
      */
+    @OptIn(ExperimentalCoroutinesApi::class)
     suspend fun capture(quality: Int, maxWidth: Int?, maxHeight: Int?): CaptureResult {
         val ic = imageCapture ?: throw CameraOpException(CAMERA_UNAVAILABLE, "Camera is not open")
         ic.targetRotation = targetRotation
         val cameraId = activeCameraId
+        val t0 = SystemClock.elapsedRealtime()
 
-        val image: ImageProxy = suspendCancellableCoroutine { cont ->
-            ic.takePicture(executor, object : ImageCapture.OnImageCapturedCallback() {
-                override fun onCaptureSuccess(image: ImageProxy) {
-                    if (cont.isActive) cont.resume(image) else image.close()
-                }
+        val abandoned = AtomicBoolean(false)
+        val pending = CompletableDeferred<ImageProxy>()
+        ic.takePicture(executor, object : ImageCapture.OnImageCapturedCallback() {
+            override fun onCaptureSuccess(image: ImageProxy) {
+                if (abandoned.get() || !pending.complete(image)) image.close()
+            }
 
-                override fun onError(exception: ImageCaptureException) {
-                    if (cont.isActive) {
-                        cont.resumeWithException(
-                            CameraOpException(CAPTURE_FAILED, exception.message ?: "capture error")
-                        )
-                    }
+            override fun onError(exception: ImageCaptureException) {
+                pending.completeExceptionally(
+                    CameraOpException(
+                        CAPTURE_FAILED,
+                        "${exception.message ?: "capture error"} (code ${exception.imageCaptureError})",
+                    )
+                )
+            }
+        })
+        // Release a picture nobody waits for any more; ImageCapture only has a
+        // few buffers and a leaked one stalls later captures.
+        fun abandon() {
+            abandoned.set(true)
+            pending.cancel()
+            // The picture may have landed between the timeout and cancel().
+            if (pending.isCompleted && !pending.isCancelled) {
+                try {
+                    pending.getCompleted().close()
+                } catch (_: Exception) {
                 }
-            })
+            }
         }
-        return withContext(Dispatchers.Default) {
+        val image = try {
+            withTimeoutOrNull(CAPTURE_TIMEOUT_MS) { pending.await() }
+        } catch (e: CancellationException) {
+            // The command deadline (timeout_ms) expired first.
+            abandon()
+            throw e
+        }
+        if (image == null) {
+            abandon()
+            invalidate("still capture timed out after ${CAPTURE_TIMEOUT_MS / 1000}s")
+            throw CameraOpException(
+                CAPTURE_FAILED,
+                "Camera did not return a picture within ${CAPTURE_TIMEOUT_MS / 1000}s; " +
+                    "it will be reopened. Try again.",
+            )
+        }
+        val captureMs = SystemClock.elapsedRealtime() - t0
+
+        val t1 = SystemClock.elapsedRealtime()
+        val result = withContext(Dispatchers.Default) {
             try {
                 encode(image, quality.coerceIn(1, 100), maxWidth, maxHeight, cameraId)
             } finally {
                 image.close()
             }
+        }
+        return result.copy(captureMs = captureMs, encodeMs = SystemClock.elapsedRealtime() - t1)
+    }
+
+    /**
+     * One frame from the live analysis stream: no shutter sequence, so it is
+     * much faster than [capture]. Quality is lower (video pipeline, ~1 MP).
+     */
+    suspend fun grabFrame(quality: Int, maxDimension: Int, timeoutMs: Long = FRAME_TIMEOUT_MS): CaptureResult {
+        if (imageAnalysis == null) {
+            throw CameraOpException(
+                UNSUPPORTED_CONTROL,
+                "Live frames are not available on camera $activeCameraId; use capture",
+            )
+        }
+        val t0 = SystemClock.elapsedRealtime()
+        val deferred = CompletableDeferred<CaptureResult>()
+        val handler: (ImageProxy) -> Unit = { img ->
+            try {
+                deferred.complete(encodeFrame(img, quality, maxDimension, activeCameraId))
+            } catch (t: Throwable) {
+                deferred.completeExceptionally(
+                    t as? CameraOpException
+                        ?: CameraOpException(CAPTURE_FAILED, "Frame encode failed: ${t.javaClass.simpleName} ${t.message}")
+                )
+            }
+        }
+        pendingGrab.set(handler)
+        try {
+            val r = withTimeoutOrNull(timeoutMs) { deferred.await() }
+                ?: throw CameraOpException(
+                    CAPTURE_FAILED,
+                    "No live frame within $timeoutMs ms (camera closed or in use by another app?)",
+                )
+            return r.copy(captureMs = SystemClock.elapsedRealtime() - t0 - r.encodeMs)
+        } finally {
+            pendingGrab.compareAndSet(handler, null)
+        }
+    }
+
+    /** Encode an analysis frame as an upright JPEG. Call on the analysis thread. */
+    fun encodeFrame(image: ImageProxy, quality: Int, maxDimension: Int, cameraId: String?): CaptureResult {
+        val t0 = SystemClock.elapsedRealtime()
+        val src = image.toBitmap()
+        val rotation = image.imageInfo.rotationDegrees
+        val longEdge = max(src.width, src.height)
+        val scale = min(1f, maxDimension.toFloat() / longEdge)
+        val matrix = Matrix().apply {
+            if (scale < 1f) postScale(scale, scale)
+            if (rotation != 0) postRotate(rotation.toFloat())
+        }
+        val out = if (matrix.isIdentity) src else Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+        try {
+            val baos = ByteArrayOutputStream(64 * 1024)
+            out.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(1, 100), baos)
+            return CaptureResult(
+                baos.toByteArray(), out.width, out.height, cameraId,
+                encodeMs = SystemClock.elapsedRealtime() - t0,
+            )
+        } finally {
+            if (out !== src) out.recycle()
+            src.recycle()
         }
     }
 
@@ -512,21 +742,56 @@ class CameraController(
         var sample = 1
         while (srcW / (sample * 2) >= targetW && srcH / (sample * 2) >= targetH) sample *= 2
 
+        // Full-size pictures need two large bitmaps (decoded + rotated). On a
+        // low-memory phone retry with a coarser sample instead of crashing.
+        repeat(3) { attempt ->
+            val s = sample shl attempt
+            try {
+                return transform(bytes, s, targetW, targetH, rotation, quality, cameraId)
+            } catch (e: OutOfMemoryError) {
+                TraceLog.w(tag, "Out of memory processing ${srcW}x$srcH (sample $s); retrying smaller")
+            }
+        }
+        throw CameraOpException(
+            CAPTURE_FAILED,
+            "Not enough memory to process a ${srcW}x$srcH picture; use a smaller max_dimension",
+        )
+    }
+
+    private fun transform(
+        bytes: ByteArray,
+        sample: Int,
+        targetW: Int,
+        targetH: Int,
+        rotation: Int,
+        quality: Int,
+        cameraId: String?,
+    ): CaptureResult {
         val decoded = BitmapFactory.decodeByteArray(
             bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample },
         ) ?: throw CameraOpException(CAPTURE_FAILED, "Could not decode JPEG")
-
-        val matrix = Matrix().apply {
-            postScale(targetW.toFloat() / decoded.width, targetH.toFloat() / decoded.height)
-            if (rotation != 0) postRotate(rotation.toFloat())
+        try {
+            val sx = min(1f, targetW.toFloat() / decoded.width)
+            val sy = min(1f, targetH.toFloat() / decoded.height)
+            val matrix = Matrix().apply {
+                if (sx < 1f || sy < 1f) postScale(sx, sy)
+                if (rotation != 0) postRotate(rotation.toFloat())
+            }
+            val out = if (matrix.isIdentity) {
+                decoded
+            } else {
+                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+            }
+            try {
+                val baos = ByteArrayOutputStream()
+                out.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                return CaptureResult(baos.toByteArray(), out.width, out.height, cameraId)
+            } finally {
+                if (out !== decoded) out.recycle()
+            }
+        } finally {
+            decoded.recycle()
         }
-        val out = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-        if (out !== decoded) decoded.recycle()
-        val baos = ByteArrayOutputStream()
-        out.compress(Bitmap.CompressFormat.JPEG, quality, baos)
-        val result = CaptureResult(baos.toByteArray(), out.width, out.height, cameraId)
-        out.recycle()
-        return result
     }
 
     companion object {
@@ -534,5 +799,10 @@ class CameraController(
         const val UNSUPPORTED_CONTROL = "UNSUPPORTED_CONTROL"
         const val INVALID_ARGUMENT = "INVALID_ARGUMENT"
         const val CAPTURE_FAILED = "CAPTURE_FAILED"
+
+        /** Longest wait for a still before the camera is considered stuck. */
+        const val CAPTURE_TIMEOUT_MS = 20_000L
+        const val FRAME_TIMEOUT_MS = 4_000L
+        private val ANALYSIS_SIZE = Size(1280, 960)
     }
 }

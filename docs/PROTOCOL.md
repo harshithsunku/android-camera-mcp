@@ -90,8 +90,18 @@ Sent by Android after the active camera changes (`select_camera`, or `capture` w
 Android sends every 10 s:
 
 ```json
-{"type": "heartbeat", "device_id": "android-…", "timestamp_ms": 1764460800000}
+{
+  "type": "heartbeat",
+  "device_id": "android-…",
+  "timestamp_ms": 1764460800000,
+  "state": "idle",
+  "health": {"battery_pct": 87, "charging": true, "battery_temp_c": 31.5,
+             "thermal": "none", "thermal_level": 0, "power_save": false}
+}
 ```
+
+`state` (idle / capturing / streaming) and `health` are optional (app 0.3.0+).
+The gateway stores them and shows them in `camera_list` / `camera_info`.
 
 The gateway answers each one:
 
@@ -114,16 +124,34 @@ The gateway answers each one:
     "camera_id": "0",
     "quality": 90,
     "max_dimension": 1600
-  }
+  },
+  "timeout_ms": 45000
 }
 ```
+
+`timeout_ms` is how long the gateway waits for the reply. The phone runs the
+command under that deadline (clamped to 1–120 s, default 30 s) and answers
+`REQUEST_TIMEOUT` if it is exceeded, so a stuck camera call never blocks the
+commands behind it.
+
+### Gateway queue
+
+The gateway sends at most one command per device at a time, in arrival order.
+`get_status` and `stream_stop` skip the queue. A capture that arrives within
+the capture interval (default 1.5 s) of the previous one, or within 1 s of a
+failed command, waits for the remainder instead of failing. More than 4
+waiting commands, or a wait longer than the command's timeout, returns
+`RATE_LIMITED`.
 
 ### Actions
 
 | Action | Params | Response data |
 |---|---|---|
-| `get_status` | – | `state`, `device_id`, `camera_id` |
-| `capture` | `quality` 1–100, `max_dimension`, `width`, `height`, `camera_id`, `zoom_ratio`, `torch`, `flash_mode`, `focus_mode`, `exposure_compensation` (all optional) | `mime_type`, `width`, `height`, `camera_id`, `payload_follows: true` |
+| `get_status` | – | `state`, `device_id`, `camera_id`, `app_version`, `uptime_s`, `commands_handled`, `preview_frames`, `health`, `stream` |
+| `capture` | `quality` 1–100, `max_dimension`, `width`, `height`, `camera_id`, `zoom_ratio`, `torch`, `flash_mode`, `focus_mode`, `exposure_compensation` (all optional) | `mime_type`, `width`, `height`, `camera_id`, `bytes`, `payload_follows: true` |
+| `preview_frame` | `max_dimension` 160–1280 (default 640), `quality` (default 70) | same as `capture`; frame comes from the live analysis stream (no shutter sequence) |
+| `stream_start` | `fps` 0.2–5, `max_dimension` 160–1280, `quality`, `duration_s` 5–300 | `stream_id`, `fps`, `max_dimension`, `duration_s` |
+| `stream_stop` | `stream_id` (optional) | `stopped` (false if nothing was streaming) |
 | `set_zoom` | `zoom_ratio` (required) | `zoom_ratio` applied after clamping |
 | `set_torch` | `enabled` | `enabled` |
 | `set_flash` | `mode`: off / auto / on | `mode` |
@@ -138,6 +166,27 @@ applies when the image is re-encoded (resized or rotated); an untouched sensor
 JPEG is sent as-is.
 
 A control the active camera does not support returns `UNSUPPORTED_CONTROL`.
+`preview_frame` and `stream_start` return `UNSUPPORTED_CONTROL` when the
+active camera cannot run stills and live frames together; the gateway then
+falls back to a small `capture` for previews.
+
+Every successful response from app 0.3.0+ carries `timing_ms`:
+
+```json
+"timing_ms": {"queue": 0, "capture": 820, "encode": 140, "total": 975}
+```
+
+`queue` is the wait for the phone's camera lock, `capture` the camera time,
+`encode` resize/rotate/JPEG time, `total` from command receipt to reply. The
+gateway adds its own `queue_ms`, `transfer_ms` and `total_ms`, logs one line
+per command and passes the numbers to the MCP tool result.
+
+### Feature flags
+
+`capabilities.features` (app 0.3.0+) lists optional protocol features:
+`timeout_ms`, `health`, `timing`, and `preview_frame` + `stream` when the
+active camera delivers live frames. The gateway only sends `preview_frame`
+to devices that advertise it.
 
 ## Response
 
@@ -182,15 +231,37 @@ Error codes:
 - `CAPTURE_FAILED`
 - `UNKNOWN_ACTION`
 - `INTERNAL_ERROR`
+- `REQUEST_TIMEOUT` (phone gave up under `timeout_ms`)
+- `THERMAL_LIMIT` (streaming refused: phone too hot)
 
 Gateway-side codes returned to MCP: `REQUEST_TIMEOUT`, `RATE_LIMITED`,
-`DEVICE_OFFLINE`, `DEVICE_DISCONNECTED`.
+`DEVICE_OFFLINE`, `DEVICE_DISCONNECTED`, `STREAM_NOT_ACTIVE`.
 
 ## Streaming
 
-Not implemented. Planned shape (Phase 3): per-frame JSON metadata with
-`stream_id`, `sequence`, timestamp, dimensions and MIME type, followed by a JPEG
-frame; bounded queues with frame dropping.
+After a successful `stream_start`, the phone pushes frames on its own:
+
+```json
+{"type": "stream_frame", "stream_id": "st-1a2b3c4d", "sequence": 12,
+ "timestamp_ms": 1764460800000, "width": 640, "height": 480, "camera_id": "0",
+ "encode_ms": 18, "dropped": 3, "payload_follows": true}
+```
+
+followed by the JPEG frame, written under the same lock as command replies.
+
+- The phone encodes at most one frame per `1/fps` and drops frames while the
+  previous one is still being written (`dropped` counts them).
+- The gateway keeps only the newest frame per device; slow consumers never
+  grow memory.
+- The phone stops after `duration_s`, at thermal status SEVERE or above, or
+  when the connection drops, and then sends:
+
+```json
+{"type": "stream_stopped", "stream_id": "st-1a2b3c4d", "reason": "duration_elapsed", "frames_sent": 60}
+```
+
+- The gateway also stops the stream (sends `stream_stop`) when no client asked
+  for a frame for `idle_timeout_s` (default 30 s), or 5 s after `duration_s`.
 
 ## Protocol requirements
 

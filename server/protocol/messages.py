@@ -22,6 +22,8 @@ class ErrorCodes:
     DEVICE_DISCONNECTED = "DEVICE_DISCONNECTED"
     UNKNOWN_ACTION = "UNKNOWN_ACTION"
     NOT_REGISTERED = "NOT_REGISTERED"
+    STREAM_NOT_ACTIVE = "STREAM_NOT_ACTIVE"
+    THERMAL_LIMIT = "THERMAL_LIMIT"
 
 
 class RegisterMessage(BaseModel):
@@ -39,6 +41,9 @@ class CommandMessage(BaseModel):
     request_id: str
     action: str
     params: Dict[str, Any] = Field(default_factory=dict)
+    # How long the gateway waits for the reply. The phone abandons the
+    # command after this, so a stuck camera call never blocks later commands.
+    timeout_ms: Optional[int] = None
 
 
 class ResponseMessage(BaseModel):

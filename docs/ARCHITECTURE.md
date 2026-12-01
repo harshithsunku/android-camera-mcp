@@ -59,13 +59,44 @@ The gateway should reject or queue conflicting operations according to a documen
 7. Gateway validates payload length and image type.
 8. MCP server returns the image as MCP image content.
 
-## Streaming path (planned, Phase 3, not implemented)
+## Preview and streaming path
 
-- `camera_stream_start` sets target frame rate and quality limits.
-- Android emits frames only while stream state is active.
-- Gateway uses a bounded queue; if the consumer is slow, drop stale frames rather than allowing unbounded memory growth.
-- `camera_stream_stop` is idempotent.
-- Add maximum stream duration and frame-rate limits in the gateway.
+CameraX binds two use cases: `ImageCapture` for stills and `ImageAnalysis`
+(~1280x960 YUV, keep-only-latest) for live frames. A camera that cannot run
+both falls back to stills only and stops advertising `preview_frame`/`stream`.
+
+- `camera_preview` takes one analysis frame (no shutter sequence), or the
+  newest stream frame when a stream is running.
+- `camera_stream_start` sets fps, size, quality and duration limits.
+- Android emits frames only while the stream is active, at most one per
+  `1/fps`, and drops frames while the previous one is still being sent.
+- The gateway keeps only the newest frame per device; `camera_stream_frame`
+  waits for a newer sequence if asked.
+- The stream stops on duration, idle timeout (no frame requested), thermal
+  limit or disconnect. `camera_stream_stop` is idempotent.
+
+## Command pacing
+
+- Gateway: per-device FIFO queue (max 4 waiting). Captures wait for the
+  capture interval instead of being rejected.
+- Phone: `cameraMutex` serializes camera access; every command runs under
+  the gateway's `timeout_ms`; a still that does not arrive within 20 s
+  drops the camera binding so the next command reopens it.
+
+## Tracing
+
+- Phone: `TraceLog` writes logcat (tag prefix `CamAgent.`), the in-app
+  Activity log and the SQLite log database `databases/logs.db` (all levels,
+  7 days / 100k rows, `synced` column for a later upload; see
+  [ANDROID_APP.md](ANDROID_APP.md#logs)). Uncaught exceptions go to
+  `files/logs/crash.txt`, are imported into the database and shown on the
+  next launch.
+  Each command logs `-> action [request_id]` and
+  `<- action [request_id] OK 975ms (wait, camera, encode)`.
+- Gateway: one line per command with request_id, queue, phone and transfer
+  times; `--log-file` keeps a rotated copy. `-v` adds per-frame debug lines.
+- MCP server: one line per tool call; `--log-file` is useful because MCP
+  clients often hide the server's stderr.
 
 ## Reliability
 

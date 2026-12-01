@@ -172,7 +172,7 @@ def test_local_api_roundtrip():
             result = await task
             assert result["success"] and result["image"] == b"\xff\xd8api"
 
-            bad = await client.send_command("android-test", "stream_start", timeout=1)
+            bad = await client.send_command("android-test", "format_storage", timeout=1)
             assert bad["error"]["code"] == "UNKNOWN_ACTION"
         finally:
             await api.stop()
@@ -184,5 +184,133 @@ def test_local_api_roundtrip():
             pass
         else:
             raise AssertionError("expected GatewayUnavailable")
+
+    asyncio.run(scenario())
+
+
+def test_back_to_back_captures_are_queued_not_rejected():
+    async def scenario():
+        gw = GatewayServer(
+            host="127.0.0.1", port=0, rate_limiter=RateLimiter(min_capture_interval_s=0.5)
+        )
+        await gw.start()
+        gw.port = gw._server.sockets[0].getsockname()[1]
+        try:
+            dev = FakeDevice(gw.port)
+            await dev.connect()
+            first = asyncio.create_task(gw.capture("android-test", timeout=5))
+            second = asyncio.create_task(gw.capture("android-test", timeout=5))
+
+            cmd1 = await dev.recv()
+            assert cmd1["timeout_ms"] > 0
+            await dev.reply_capture(cmd1, b"\xff\xd8one")
+            cmd2 = await dev.recv()  # only sent after the first one finished
+            await dev.reply_capture(cmd2, b"\xff\xd8two")
+
+            r1, r2 = await first, await second
+            assert r1["success"] and r1["image"] == b"\xff\xd8one"
+            assert r2["success"] and r2["image"] == b"\xff\xd8two"
+            # The second one waited for its turn and the 0.5s cooldown.
+            assert r2["timing"]["queue_ms"] >= 400
+        finally:
+            await gw.stop()
+
+    asyncio.run(scenario())
+
+
+def test_queue_overflow_is_rate_limited():
+    async def scenario():
+        gw = GatewayServer(
+            host="127.0.0.1",
+            port=0,
+            rate_limiter=RateLimiter(min_capture_interval_s=0.0, max_queue=1),
+        )
+        await gw.start()
+        gw.port = gw._server.sockets[0].getsockname()[1]
+        try:
+            dev = FakeDevice(gw.port)
+            await dev.connect()
+            running = asyncio.create_task(gw.send_command("android-test", "set_zoom", {"zoom_ratio": 2}, timeout=3))
+            await dev.recv()  # first command is on the phone
+            queued = asyncio.create_task(gw.send_command("android-test", "set_torch", {"enabled": True}, timeout=3))
+            await asyncio.sleep(0.05)
+            overflow = await gw.send_command("android-test", "set_flash", {"mode": "on"}, timeout=3)
+            assert overflow["error"]["code"] == "RATE_LIMITED"
+            running.cancel()
+            queued.cancel()
+        finally:
+            await gw.stop()
+
+    asyncio.run(scenario())
+
+
+def test_stream_frames_and_stop():
+    async def scenario():
+        gw = await _start_gateway()
+        try:
+            dev = FakeDevice(gw.port)
+            await dev.connect()
+            start = asyncio.create_task(gw.stream_start("android-test", fps=2, duration_s=30))
+            cmd = await dev.recv()
+            assert cmd["action"] == "stream_start" and cmd["params"]["fps"] == 2
+            await dev.send(
+                {
+                    "type": "response",
+                    "request_id": cmd["request_id"],
+                    "success": True,
+                    "data": {"stream_id": "s1", "fps": 2, "max_dimension": 640, "duration_s": 30},
+                }
+            )
+            started = await start
+            assert started["success"] and started["data"]["stream_id"] == "s1"
+
+            waiter = asyncio.create_task(gw.stream_frame("android-test", wait_s=3))
+            for seq in (1, 2):
+                await dev.send(
+                    {"type": "stream_frame", "stream_id": "s1", "sequence": seq,
+                     "width": 4, "height": 3, "payload_follows": True}
+                )
+                await dev.send_jpeg(b"\xff\xd8f%d" % seq)
+            first = await waiter
+            assert first["success"] and first["image"].startswith(b"\xff\xd8f")
+
+            latest = await gw.stream_frame("android-test", after_sequence=1, wait_s=2)
+            assert latest["data"]["sequence"] == 2 and latest["image"] == b"\xff\xd8f2"
+            none_newer = await gw.stream_frame("android-test", after_sequence=2, wait_s=0.2)
+            assert none_newer["error"]["code"] == "REQUEST_TIMEOUT"
+
+            # A fresh stream frame answers preview without a device round trip.
+            preview = await gw.preview("android-test")
+            assert preview["success"] and preview["data"]["source"] == "stream"
+
+            stop = asyncio.create_task(gw.stream_stop("android-test"))
+            stop_cmd = await dev.recv()
+            assert stop_cmd["action"] == "stream_stop"
+            await dev.send({"type": "response", "request_id": stop_cmd["request_id"],
+                            "success": True, "data": {"stopped": True}})
+            stopped = await stop
+            assert stopped["data"]["was_active"] is True
+            after = await gw.stream_frame("android-test", wait_s=0)
+            assert after["error"]["code"] == "STREAM_NOT_ACTIVE"
+        finally:
+            await gw.stop()
+
+    asyncio.run(scenario())
+
+
+def test_preview_falls_back_to_capture_for_old_apps():
+    async def scenario():
+        gw = await _start_gateway()
+        try:
+            dev = FakeDevice(gw.port)  # registers without "features"
+            await dev.connect()
+            task = asyncio.create_task(gw.preview("android-test", max_dimension=640))
+            cmd = await dev.recv()
+            assert cmd["action"] == "capture" and cmd["params"]["max_dimension"] == 640
+            await dev.reply_capture(cmd, b"\xff\xd8small")
+            result = await task
+            assert result["success"] and result["data"]["source"] == "capture"
+        finally:
+            await gw.stop()
 
     asyncio.run(scenario())
