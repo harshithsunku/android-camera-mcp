@@ -33,3 +33,8 @@ dist/
 
 # OS
 Thumbs.db
+
+# MCP Registry publisher tokens
+.mcpregistry_github_token
+.mcpregistry_registry_token
+mcp-publisher

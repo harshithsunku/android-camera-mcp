@@ -1,0 +1,43 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.sinhsac/android-camera-mcp",
+  "title": "Android Camera MCP",
+  "description": "Private LAN-first Android remote camera for AI agents: 15 tools, on-device OCR & controls.",
+  "version": "0.5.0",
+  "websiteUrl": "https://sinhsac.github.io/android-camera-mcp/",
+  "repository": {
+    "url": "https://github.com/sinhsac/android-camera-mcp",
+    "source": "github",
+    "id": "1477274247",
+    "subfolder": "server"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "android-camera-mcp",
+      "version": "0.5.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "ANDROID_CAMERA_API_HOST",
+          "description": "Camera gateway local control API host (default: 127.0.0.1)",
+          "default": "127.0.0.1",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "ANDROID_CAMERA_API_PORT",
+          "description": "Camera gateway local control API TCP port (default: 8766)",
+          "default": "8766",
+          "format": "number",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}

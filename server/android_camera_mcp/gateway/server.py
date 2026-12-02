@@ -26,8 +26,8 @@ import logging
 import time
 from typing import Any, Dict, List, Optional, Set
 
-from protocol.framing import FrameDecoder, FramingError, MessageKind
-from protocol.messages import CommandMessage, ErrorCodes, parse_control
+from ..protocol.framing import FrameDecoder, FramingError, MessageKind
+from ..protocol.messages import CommandMessage, ErrorCodes, parse_control
 
 from .connection import AwaitingPayload, DeviceConnection
 from .log_store import DeviceLogStore

@@ -25,7 +25,7 @@ import logging
 import time
 from typing import Any, Dict, Optional
 
-from protocol.framing import FrameDecoder, FrameEncoder, FramingError, MessageKind
+from ..protocol.framing import FrameDecoder, FrameEncoder, FramingError, MessageKind
 
 from .server import GatewayServer
 

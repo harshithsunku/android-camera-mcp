@@ -1,3 +1,5 @@
+<!-- mcp-name: io.github.sinhsac/android-camera-mcp -->
+
 # Android Camera MCP
 
 [![Android APK CI](https://github.com/sinhsac/android-camera-mcp/actions/workflows/android-apk.yml/badge.svg)](https://github.com/sinhsac/android-camera-mcp/actions/workflows/android-apk.yml)
@@ -80,15 +82,28 @@ flowchart LR
 
 ### 2. Start the Camera Gateway Daemon
 
-Requires **Python 3.10+** (`requirements.txt` pins `mcp<2` for the MCP Python SDK 1.x `FastMCP` API).
+Requires **Python 3.10+** (`mcp>=1.2,<2`).
 
+**Option A — Install from PyPI / `uvx` (Recommended)**
+```bash
+# Install with pip (add [mdns] for automatic LAN discovery)
+pip install "android-camera-mcp[mdns]"
+
+# Start the gateway daemon (phone TCP :8765, local API 127.0.0.1:8766)
+android-camera-mcp gateway
+
+# Or run directly via uvx without creating a virtualenv
+uvx --from "android-camera-mcp[mdns]" android-camera-mcp gateway
+```
+
+**Option B — Run from Source**
 ```bash
 git clone https://github.com/sinhsac/android-camera-mcp.git
 cd android-camera-mcp/server
 
 python -m venv .venv
 source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
+pip install -e ".[mdns]"
 
 # Start the gateway daemon (phone TCP :8765, local API 127.0.0.1:8766)
 python main.py gateway
@@ -97,9 +112,22 @@ python main.py gateway
 python main.py gateway -v
 ```
 
-### 3. Configure Your MCP Client (Claude Desktop / Cursor / Kiro)
+### 3. Configure Your MCP Client (Claude Desktop / Cursor / Kiro / Antigravity)
 
-Add `android-camera` to your MCP client configuration:
+Add `android-camera` to your MCP client configuration using `uvx`:
+
+```json
+{
+  "mcpServers": {
+    "android-camera": {
+      "command": "uvx",
+      "args": ["android-camera-mcp"]
+    }
+  }
+}
+```
+
+Or if running from a local git clone:
 
 ```json
 {
@@ -217,12 +245,17 @@ android-camera-mcp/
 │       ├── service/          # Foreground LifecycleService owning camera, wake/Wi-Fi locks, network callback
 │       ├── transport/        # Framed TCP client with write mutex & network-aware backoff reconnect
 │       └── ui/               # MainActivity: status, gateway, camera and activity-log cards
-├── server/                   # Python Camera Gateway + MCP Server
-│   ├── main.py               # CLI entrypoint (`gateway` and `mcp` subcommands)
-│   ├── gateway/              # TCP listener, connections, registry, sessions, rate limit, local API
-│   ├── mcp_server/           # FastMCP tool definitions & local gateway API client
-│   ├── protocol/             # Framing codec & control message schemas
+├── server/                   # Python Camera Gateway + MCP Server (PyPI: android-camera-mcp)
+│   ├── android_camera_mcp/   # Installable Python package
+│   │   ├── cli.py            # CLI entrypoint (`gateway` and `mcp` subcommands)
+│   │   ├── gateway/          # TCP listener, connections, registry, sessions, rate limit, local API
+│   │   ├── mcp_server/       # FastMCP tool definitions & local gateway API client
+│   │   └── protocol/         # Framing codec & control message schemas
+│   ├── main.py               # Backwards-compatible source-checkout entrypoint
 │   └── tests/                # Automated pytest suite over real TCP sockets
+├── server.json               # Official MCP Registry manifest
+├── glama.json                # Glama MCP directory manifest
+├── smithery.yaml             # Smithery stdio/uvx manifest
 ├── docs/                     # Architecture, protocol, MCP contract & roadmap
 ├── PROJECT_CONTEXT.md        # Canonical architecture & AI coding agent context
 └── LICENSE                   # MIT License

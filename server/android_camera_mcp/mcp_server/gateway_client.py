@@ -15,7 +15,7 @@ import struct
 import time
 from typing import Any, Dict, List, Optional
 
-from protocol.framing import FrameEncoder, MessageKind
+from ..protocol.framing import FrameEncoder, MessageKind
 
 logger = logging.getLogger("mcp_camera.client")
 

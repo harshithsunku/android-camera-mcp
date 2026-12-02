@@ -1,0 +1,24 @@
+# Smithery configuration file: https://smithery.ai/docs/config#smitheryyaml
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      apiHost:
+        type: string
+        default: "127.0.0.1"
+        description: "Local Camera Gateway API host"
+      apiPort:
+        type: number
+        default: 8766
+        description: "Local Camera Gateway API port"
+    required: []
+  commandFunction: |-
+    (config) => ({
+      command: "uvx",
+      args: ["android-camera-mcp"],
+      env: {
+        ANDROID_CAMERA_API_HOST: String(config.apiHost || "127.0.0.1"),
+        ANDROID_CAMERA_API_PORT: String(config.apiPort || 8766)
+      }
+    })

@@ -2,7 +2,12 @@ import struct
 
 import pytest
 
-from protocol.framing import FrameDecoder, FrameEncoder, FramingError, MessageKind
+from android_camera_mcp.protocol.framing import (
+    FrameDecoder,
+    FrameEncoder,
+    FramingError,
+    MessageKind,
+)
 
 
 def test_split_and_combined_reads():

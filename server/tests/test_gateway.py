@@ -3,9 +3,9 @@
 import asyncio
 import json
 
-from gateway.rate_limit import RateLimiter
-from gateway.server import GatewayServer
-from protocol.framing import FrameDecoder, FrameEncoder, MessageKind
+from android_camera_mcp.gateway.rate_limit import RateLimiter
+from android_camera_mcp.gateway.server import GatewayServer
+from android_camera_mcp.protocol.framing import FrameDecoder, FrameEncoder, MessageKind
 
 
 class FakeDevice:
@@ -148,8 +148,8 @@ def test_framing_error_closes_connection():
 
 
 def test_local_api_roundtrip():
-    from gateway.api import ApiServer
-    from mcp_server.gateway_client import GatewayClient, GatewayUnavailable
+    from android_camera_mcp.gateway.api import ApiServer
+    from android_camera_mcp.mcp_server.gateway_client import GatewayClient, GatewayUnavailable
 
     async def scenario():
         gw = await _start_gateway()

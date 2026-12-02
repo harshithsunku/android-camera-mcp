@@ -8,8 +8,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 
-from protocol.framing import FrameEncoder
-from protocol.messages import to_json_bytes
+from ..protocol.framing import FrameEncoder
+from ..protocol.messages import to_json_bytes
 
 _ids = itertools.count(1)
 
