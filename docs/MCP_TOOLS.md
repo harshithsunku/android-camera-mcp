@@ -9,7 +9,7 @@ The MCP server is the AI-facing interface. Tools below match the implemented Pyt
 - **Flood protection**: more than 4 waiting calls, or a wait longer than the call's timeout, returns `RATE_LIMITED`. Wait for earlier results; do not retry in a loop.
 - **Deadlines everywhere**: each command carries a deadline the phone enforces; a stuck camera is reopened after 20 s. The AI always gets an answer.
 - **Offline / timeout**: `DEVICE_OFFLINE` or `REQUEST_TIMEOUT` means the phone is unreachable or busy; wait and call `camera_list` again.
-- **Gateway down**: `GATEWAY_UNAVAILABLE` means the gateway daemon (`python main.py gateway`) is not running.
+- **Gateway down**: `GATEWAY_UNAVAILABLE` means the gateway daemon (`android-camera-mcp gateway` / `python main.py gateway`) is not running.
 - **Timing line**: image and control results end with `(total … ms, queued … ms, phone … ms, transfer … ms)`.
 
 The server's MCP `instructions` tell the agent to call one tool at a time and look at each image before deciding the next action.
@@ -48,7 +48,7 @@ Recommended framing workflow: `camera_preview` → pick ROI → `camera_capture(
 Returns a text line with size, camera id and timing, plus the image.
 
 ### `camera_preview`
-Inputs: `device_id`, `max_dimension` (160–1280, default 640), `jpeg_quality` (default 70).
+Inputs: `device_id`, `max_dimension` (160–1280, default 640), `jpeg_quality` (default 70), optional `crop_x`, `crop_y`, `crop_w`, `crop_h` (0..1, upright ROI cropped on the phone).
 
 Fast low-resolution frame. Sources, in order:
 1. the newest frame of an active stream if it is under 2 s old (no phone round trip),

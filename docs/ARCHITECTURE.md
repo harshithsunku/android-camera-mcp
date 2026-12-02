@@ -110,16 +110,18 @@ both falls back to stills only and stops advertising `preview_frame`/`stream`.
 
 ## Deployment
 
-Two processes on the same LAN machine:
+Two processes on the same LAN machine (distributed on PyPI as `android-camera-mcp`, or runnable from a source checkout via `python main.py`):
 
-- `python main.py gateway`: long-running daemon. Listens for the phone on
-  `0.0.0.0:8765` and serves a local control API on `127.0.0.1:8766`.
-- `python main.py mcp`: MCP stdio server started by each MCP client. It holds
-  no device state and forwards tool calls to the gateway API.
+- `android-camera-mcp gateway`: long-running daemon. Listens for the phone on
+  `0.0.0.0:8765`, advertises `_android-camera-mcp._tcp` via mDNS when `zeroconf`
+  is installed, and serves a local control API on `127.0.0.1:8766`.
+- `android-camera-mcp mcp` (or `uvx android-camera-mcp`): MCP stdio server
+  started by each MCP client. It holds no device state and forwards tool calls
+  to the gateway API.
 
 Restarting an MCP client therefore does not drop the phone, and several MCP
-clients can share one phone. The Android app connects to a manually configured
-host/port. Later options include mDNS discovery.
+clients can share one phone. The Android app discovers the gateway via mDNS
+(**Discover** button) or connects to a manually configured host/port.
 
 On Android, `CameraAgentService` (a `LifecycleService` running in the
 foreground with type `camera`) owns CameraX, the TCP client and the agent.

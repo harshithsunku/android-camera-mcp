@@ -42,6 +42,7 @@
         "url": "https://sinhsac.github.io/android-camera-mcp/",
         "codeRepository": "https://github.com/sinhsac/android-camera-mcp",
         "downloadUrl": "https://github.com/sinhsac/android-camera-mcp/releases",
+        "installUrl": "https://pypi.org/project/android-camera-mcp/",
         "license": "https://opensource.org/licenses/MIT",
         "description": "Private, LAN-first Model Context Protocol (MCP) camera system using an Android 10+ phone as a remote camera for AI agents with 15 tools, offline ML Kit OCR/barcodes, phone-side ROI crop, and mDNS discovery.",
         "offers": {
@@ -110,16 +111,18 @@
           Turn any <strong>Android 10+</strong> phone into a private, <strong>LAN-first remote camera</strong> for AI agents via the <strong>Model Context Protocol (MCP)</strong>. Pairs a Kotlin / CameraX foreground service agent (with on-device ML Kit OCR, barcode scanning, and ROI crop) with a decoupled Python TCP gateway daemon and 15 MCP tools for Antigravity, Claude Desktop / Claude Code, Cursor, and Kiro.
         </p>
         <div class="doc-badges">
+          <span class="pill">PyPI: android-camera-mcp</span>
+          <span class="pill">Official MCP Registry</span>
           <span class="pill">Kotlin / CameraX</span>
           <span class="pill">On-Device ML Kit</span>
           <span class="pill">Python 3.10+ · asyncio</span>
-          <span class="pill">MCP Python SDK 1.x</span>
           <span class="pill">Android 10+ (API 29)</span>
           <span class="pill">v0.5.0</span>
           <span class="pill">MIT License</span>
         </div>
         <div class="doc-hero-actions">
           <a class="btn btn-primary" href="https://github.com/sinhsac/android-camera-mcp/releases" target="_blank" rel="noopener">Download APK / Scan QR ↗</a>
+          <a class="btn" href="https://pypi.org/project/android-camera-mcp/" target="_blank" rel="noopener">PyPI Package ↗</a>
           <a class="btn" href="https://github.com/sinhsac/android-camera-mcp" target="_blank" rel="noopener">GitHub Repository ↗</a>
           <a class="btn" href="#quick-start">Quick Start ↓</a>
         </div>
@@ -129,7 +132,7 @@
         <h2>Why Android Camera MCP?</h2>
         <ul>
           <li><strong>LAN-First &amp; Private:</strong> Control messages, JPEG frames, and on-device ML Kit analysis stay strictly inside your local Wi-Fi/LAN. No cloud relays, accounts, or subscriptions.</li>
-          <li><strong>Decoupled Gateway Daemon &amp; Multi-Phone Registry:</strong> Run <code>python main.py gateway</code> once (<code>:8765</code> for phones, <code>127.0.0.1:8766</code> for local MCP clients). Restarting an AI client or running several clients at once never drops the phone connection, and multiple phones can connect concurrently.</li>
+          <li><strong>Decoupled Gateway Daemon &amp; Multi-Phone Registry:</strong> Run <code>android-camera-mcp gateway</code> once (<code>:8765</code> for phones, <code>127.0.0.1:8766</code> for local MCP clients). Restarting an AI client or running several clients at once never drops the phone connection, and multiple phones can connect concurrently.</li>
           <li><strong>On-Device Scene Analysis (<code>camera_analyze</code>):</strong> Runs offline ML Kit OCR, QR/barcode scanning, and exposure/sharpness stats directly on the phone, returning compact JSON with normalized <code>x,y,w,h</code> bounding boxes — no large image transfer needed just to read a label or meter.</li>
           <li><strong>Phone-Side ROI Crop &amp; Capture Presets:</strong> Pass normalized <code>crop_x/y/w/h</code> to crop from the full sensor <em>before</em> upload (paired with <code>zoom_ratio</code> or <code>camera_preview</code>/<code>camera_analyze</code>), plus named <code>preset</code> profiles (<code>general</code>, <code>document</code>, <code>macro</code>, <code>low_light</code>).</li>
           <li><strong>Background &amp; Screen-Off Operation:</strong> CameraX is bound to an Android <code>LifecycleService</code> foreground service (<code>FOREGROUND_SERVICE_TYPE_CAMERA</code>) with wake and Wi-Fi locks, automatic reconnect on network change, and an in-app <strong>Allow background running</strong> shortcut.</li>
@@ -145,14 +148,14 @@
                        │ 0x01 JSON control/logs + 0x02 binary JPEG
                        ▼
 ┌───────────────────────────────────────────────┐
-│ Camera Gateway Daemon                         │  python main.py gateway
+│ Camera Gateway Daemon                         │  android-camera-mcp gateway
 │ Multi-device registry · FIFO queue · mDNS     │  Stream buffer · Device log store
 └──────────────────────┬────────────────────────┘
                        │ Local Control API (127.0.0.1:8766)
                        ▼
 ┌───────────────────────────────────────────────┐
-│ MCP Server (stdio)                            │  python main.py mcp (one per AI client)
-│ 15 typed FastMCP camera tools                 │
+│ MCP Server (stdio)                            │  uvx android-camera-mcp (one per AI client)
+│ 15 typed FastMCP camera tools                 │  PyPI &amp; Official MCP Registry
 └──────────────────────┬────────────────────────┘
                        │ MCP over stdio
                        ▼
@@ -170,12 +173,12 @@
           <div class="step-card">
             <div class="step-num">2</div>
             <h4>Run the Gateway Daemon</h4>
-            <p>Start <code>python main.py gateway</code> on your LAN machine (<code>:8765</code> for phones, <code>127.0.0.1:8766</code> for MCP clients, optional <code>zeroconf</code> for mDNS).</p>
+            <p>Start <code>uvx --from "android-camera-mcp[mdns]" android-camera-mcp gateway</code> on your LAN machine (<code>:8765</code> for phones, <code>127.0.0.1:8766</code> for MCP clients).</p>
           </div>
           <div class="step-card">
             <div class="step-num">3</div>
             <h4>Connect Phone &amp; AI Client</h4>
-            <p>Register <code>python main.py mcp</code> in Antigravity / Claude / Cursor / Kiro, tap <strong>Discover</strong> (or enter LAN IP) and <strong>Connect</strong> on the phone.</p>
+            <p>Register <code>uvx android-camera-mcp</code> in Antigravity / Claude / Cursor / Kiro, tap <strong>Discover</strong> (or enter LAN IP) and <strong>Connect</strong> on the phone.</p>
           </div>
         </div>
 
@@ -187,39 +190,37 @@
           </a>
         </p>
 
-        <h3>2. Set Up &amp; Start the Python Gateway</h3>
-        <p>Requires <strong>Python 3.10+</strong> (<code>requirements.txt</code> pins <code>mcp&lt;2</code> for the MCP Python SDK 1.x <code>FastMCP</code> API).</p>
-        <pre><code>git clone https://github.com/sinhsac/android-camera-mcp.git
-cd android-camera-mcp/server
+        <h3>2. Install &amp; Start the Python Gateway</h3>
+        <p>Requires <strong>Python 3.10+</strong>. Available on <a href="https://pypi.org/project/android-camera-mcp/" target="_blank" rel="noopener">PyPI</a> as <code>android-camera-mcp</code> and registered in the <a href="https://registry.modelcontextprotocol.io/v0.1/servers/io.github.sinhsac%2Fandroid-camera-mcp/versions/latest" target="_blank" rel="noopener">Official MCP Registry</a> (<code>io.github.sinhsac/android-camera-mcp</code>).</p>
+        <pre><code># Option A — Run directly with uvx (with mDNS LAN discovery)
+uvx --from "android-camera-mcp[mdns]" android-camera-mcp gateway
 
-python -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-
-# Optional: enable mDNS LAN discovery (Discover button on Android)
-pip install zeroconf
-
-# Keep the gateway running (phone port 8765, local API 127.0.0.1:8766)
-python main.py gateway
+# Or install via pip
+pip install "android-camera-mcp[mdns]"
+android-camera-mcp gateway
 
 # Optional: verbose logs + rotating log file
-python main.py gateway --log-file ~/.android-camera-mcp/gateway.log -v</code></pre>
+android-camera-mcp gateway --log-file ~/.android-camera-mcp/gateway.log -v</code></pre>
+        <p>Prefer running from source? Clone the repo and install editable:</p>
+        <pre><code>git clone https://github.com/sinhsac/android-camera-mcp.git
+cd android-camera-mcp/server
+python -m venv .venv &amp;&amp; source .venv/bin/activate
+pip install -e ".[mdns]"
+python main.py gateway</code></pre>
 
         <h3>3. Configure Your MCP Client</h3>
         <p><strong>Antigravity CLI:</strong></p>
-        <pre><code>agy mcp add android-camera \
-  /absolute/path/to/android-camera-mcp/server/.venv/bin/python \
-  /absolute/path/to/android-camera-mcp/server/main.py mcp</code></pre>
+        <pre><code>agy mcp add android-camera uvx android-camera-mcp</code></pre>
         <p><strong>Claude Desktop, Cursor, or Kiro</strong> (<code>mcpServers</code> JSON):</p>
         <pre><code>{
   "mcpServers": {
     "android-camera": {
-      "command": "/absolute/path/to/android-camera-mcp/server/.venv/bin/python",
-      "args": ["/absolute/path/to/android-camera-mcp/server/main.py", "mcp"]
+      "command": "uvx",
+      "args": ["android-camera-mcp"]
     }
   }
 }</code></pre>
-        <p>On Windows, set <code>"command"</code> to <code>C:\\path\\to\\android-camera-mcp\\server\\.venv\\Scripts\\python.exe</code>. If the gateway daemon is not running, tools cleanly report <code>GATEWAY_UNAVAILABLE</code>.</p>
+        <p>If installed via <code>pip</code>, use <code>"command": "android-camera-mcp", "args": ["mcp"]</code>. Optional env vars: <code>ANDROID_CAMERA_API_HOST</code> (default <code>127.0.0.1</code>) and <code>ANDROID_CAMERA_API_PORT</code> (default <code>8766</code>). If the gateway daemon is not running, tools cleanly report <code>GATEWAY_UNAVAILABLE</code>.</p>
 
         <h3>4. Connect the Phone</h3>
         <ul>
@@ -326,7 +327,7 @@ python main.py gateway --log-file ~/.android-camera-mcp/gateway.log -v</code></p
 
         <h2>CLI Options &amp; Server Tests</h2>
         <pre><code># Gateway daemon options
-python main.py gateway \
+android-camera-mcp gateway \
   --host 0.0.0.0 --port 8765 \
   --api-host 127.0.0.1 --api-port 8766 \
   --min-capture-interval 1.5 --max-queue 4 \
@@ -334,11 +335,12 @@ python main.py gateway \
 # Add --no-mdns to disable _android-camera-mcp._tcp advertisement
 
 # MCP stdio server (default subcommand)
-python main.py mcp --api-host 127.0.0.1 --api-port 8766
+android-camera-mcp mcp --api-host 127.0.0.1 --api-port 8766
+android-camera-mcp --version
 
 # Run automated server test suite (real TCP sockets)
 cd server
-pip install -r requirements.txt pytest
+pip install -e ".[dev,mdns]"
 python -m pytest -q</code></pre>
 
         <h2>Security, Power &amp; Troubleshooting</h2>

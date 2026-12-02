@@ -65,6 +65,9 @@ Exit: stable operation during normal Wi-Fi interruptions and safe rejection of u
 - [x] mDNS/NSD discovery (`_android-camera-mcp._tcp`; optional `zeroconf` on the server, Discover button on the phone).
 - [x] Multiple Android devices (registry supports several; documented in INSTALL.md).
 - [x] Capture presets (`general`, `document`, `macro`, `low_light` via `preset` on `camera_capture`).
+- [x] Phone-side ROI crop (`crop_x/y/w/h` on `camera_capture`, `camera_preview`, `camera_analyze`).
+- [x] Offline on-device ML Kit analysis (`camera_analyze`: OCR, QR/barcodes, exposure/focus stats).
+- [x] PyPI package (`android-camera-mcp` / `uvx android-camera-mcp`) and Official MCP Registry (`io.github.sinhsac/android-camera-mcp`) with automated OIDC publishing (`publish-mcp.yml`).
 - [ ] Optional video recording if a concrete use case emerges.
 - [x] Signed release APK pipeline — debug APK via CI; release signing documented as follow-up (personal LAN use is debug-signed).
 - [x] Install/update documentation (`docs/INSTALL.md`).
