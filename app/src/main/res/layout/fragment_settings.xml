@@ -99,6 +99,8 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
+                        android:maxLines="1"
+                        android:paddingHorizontal="8dp"
                         android:text="@string/discover" />
 
                     <com.google.android.material.button.MaterialButton
@@ -107,7 +109,9 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
-                        android:layout_weight="1"
+                        android:layout_weight="0.85"
+                        android:maxLines="1"
+                        android:paddingHorizontal="8dp"
                         android:text="@string/save" />
 
                     <com.google.android.material.button.MaterialButton
@@ -115,7 +119,9 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
-                        android:layout_weight="1"
+                        android:layout_weight="1.15"
+                        android:maxLines="1"
+                        android:paddingHorizontal="8dp"
                         android:text="@string/connect" />
                 </LinearLayout>
 
