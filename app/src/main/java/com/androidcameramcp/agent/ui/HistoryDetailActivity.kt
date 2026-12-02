@@ -201,27 +201,29 @@ class HistoryDetailActivity : AppCompatActivity() {
         }
     }
 
-    private fun copyToMediaStore(src: File, action: String, ts: Long): String? = try {
-        val stamp = FILE_TIME.format(Instant.ofEpochMilli(ts))
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, "android_cam_${action}_$stamp.jpg")
-            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/AndroidCameraMCP")
-            put(MediaStore.Images.Media.IS_PENDING, 1)
+    private fun copyToMediaStore(src: File, action: String, ts: Long): String? {
+        return try {
+            val stamp = FILE_TIME.format(Instant.ofEpochMilli(ts))
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, "android_cam_${action}_$stamp.jpg")
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/AndroidCameraMCP")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val resolver = contentResolver
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: return "MediaStore returned null URI"
+            resolver.openOutputStream(uri)?.use { out ->
+                src.inputStream().use { input -> input.copyTo(out) }
+            } ?: return "Could not open output stream"
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            null
+        } catch (e: Exception) {
+            TraceLog.w(TAG, "Save to gallery failed", e)
+            e.message ?: e.javaClass.simpleName
         }
-        val resolver = contentResolver
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            ?: return "MediaStore returned null URI"
-        resolver.openOutputStream(uri)?.use { out ->
-            src.inputStream().use { input -> input.copyTo(out) }
-        } ?: return "Could not open output stream"
-        values.clear()
-        values.put(MediaStore.Images.Media.IS_PENDING, 0)
-        resolver.update(uri, values, null, null)
-        null
-    } catch (e: Exception) {
-        TraceLog.w(TAG, "Save to gallery failed", e)
-        e.message ?: e.javaClass.simpleName
     }
 
     companion object {

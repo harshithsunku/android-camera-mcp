@@ -1,0 +1,202 @@
+name: Capture Android UI Screenshots
+
+on:
+  workflow_dispatch:
+
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python gateway dependencies
+        run: pip install -e ./server
+
+      - name: Build debug APK
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon assembleDebug
+
+      - name: Enable KVM group perms
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run Android Emulator and capture screenshots
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back virtualscene -camera-front emulated
+          disable-animations: true
+          script: |
+            set -euo pipefail
+            mkdir -p screenshots
+
+            PKG="com.androidcameramcp.agent.debug"
+            APK=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)
+            echo "Installing $APK"
+            adb install -r -g "$APK"
+            adb shell pm grant "$PKG" android.permission.CAMERA || true
+            adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS || true
+            adb shell dumpsys deviceidle whitelist +"$PKG" || true
+
+            # Pre-seed gateway config pointing at host runner (10.0.2.2:8765)
+            adb shell "run-as $PKG sh -c 'mkdir -p shared_prefs && cat > shared_prefs/agent.xml <<\"XML\"
+            <?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\" ?>
+            <map>
+                <string name=\"host\">10.0.2.2</string>
+                <int name=\"port\" value=\"8765\" />
+                <boolean name=\"history_enabled\" value=\"true\" />
+                <int name=\"history_max_entries\" value=\"200\" />
+                <boolean name=\"history_save_preview_images\" value=\"true\" />
+            </map>
+            XML'"
+
+            # Start real Camera Gateway on host runner
+            python server/main.py gateway --host 0.0.0.0 --port 8765 --api-port 8766 --no-mdns -v > gateway.log 2>&1 &
+            GW_PID=$!
+            trap "kill $GW_PID 2>/dev/null || true" EXIT
+            sleep 2
+
+            # Launch MainActivity
+            adb shell am start -n "$PKG/com.androidcameramcp.agent.ui.MainActivity"
+            sleep 3
+
+            # Python helper to tap UI elements by resource-id, fire real AI commands, and screencap
+            python - <<'PY'
+            import asyncio, re, subprocess, time, xml.etree.ElementTree as ET
+            from android_camera_mcp.mcp_server.gateway_client import GatewayClient
+
+            PKG = "com.androidcameramcp.agent.debug"
+
+            def adb(*args, binary=False):
+                cmd = ["adb", *args]
+                res = subprocess.run(cmd, check=True, capture_output=True)
+                return res.stdout if binary else res.stdout.decode("utf-8", errors="replace")
+
+            def dump_ui():
+                adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
+                xml_txt = adb("shell", "cat", "/sdcard/ui.xml")
+                return ET.fromstring(xml_txt)
+
+            def find_center(root, res_id=None, index_in_parent=None):
+                for node in root.iter("node"):
+                    rid = node.attrib.get("resource-id", "")
+                    if res_id and (rid == res_id or rid.endswith(f":id/{res_id}")):
+                        b = node.attrib.get("bounds", "")
+                        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", b)
+                        if m:
+                            x1, y1, x2, y2 = map(int, m.groups())
+                            return (x1 + x2) // 2, (y1 + y2) // 2
+                return None
+
+            def tap_id(res_id, wait=1.5):
+                root = dump_ui()
+                pt = find_center(root, res_id=res_id)
+                assert pt is not None, f"Could not find resource-id={res_id}"
+                adb("shell", "input", "tap", str(pt[0]), str(pt[1]))
+                time.sleep(wait)
+
+            def screencap(name):
+                data = adb("exec-out", "screencap", "-p", binary=True)
+                with open(f"screenshots/{name}", "wb") as f:
+                    f.write(data)
+                print(f"Saved screenshots/{name} ({len(data)} bytes)")
+
+            # Tap Connect on Home tab
+            tap_id("btnConnect", wait=2.0)
+
+            async def run_ai_commands():
+                client = GatewayClient(host="127.0.0.1", port=8766)
+                dev_id = None
+                for _ in range(30):
+                    devs = await client.list_devices()
+                    if devs and devs[0].get("online"):
+                        dev_id = devs[0]["device_id"]
+                        print("Emulator registered as:", dev_id)
+                        break
+                    await asyncio.sleep(1.0)
+                assert dev_id, "Emulator device did not register with gateway!"
+
+                # Execute real AI MCP commands to populate preview, history, and logs
+                for label, coro in [
+                    ("status", client.status(dev_id)),
+                    ("set_zoom", client.send_command(dev_id, "set_zoom", {"zoom_ratio": 1.2})),
+                    ("preview", client.preview(dev_id, max_dimension=640)),
+                    ("analyze", client.analyze(dev_id, max_dimension=1024)),
+                    ("capture", client.capture(dev_id, max_dimension=1280, preset="general")),
+                    ("set_zoom_reset", client.send_command(dev_id, "set_zoom", {"zoom_ratio": 1.0})),
+                ]:
+                    try:
+                        r = await coro
+                        print(f"Command {label}: success={r.get('success')} err={r.get('error')}")
+                    except Exception as e:
+                        print(f"Command {label} exception: {e}")
+                    await asyncio.sleep(1.2)
+
+            asyncio.run(run_ai_commands())
+            time.sleep(2.0)
+
+            # 1. Camera (Home) tab
+            screencap("01-camera.png")
+
+            # 2. History tab
+            tap_id("nav_history", wait=2.0)
+            screencap("02-history.png")
+
+            # 3. Tap first image card in History (capture or preview) -> Detail screen
+            tap_id("chipImages", wait=1.5)
+            root = dump_ui()
+            # Find first clickable card inside recyclerHistory
+            card_pt = None
+            for node in root.iter("node"):
+                if node.attrib.get("resource-id", "").endswith(":id/recyclerHistory"):
+                    for child in node:
+                        b = child.attrib.get("bounds", "")
+                        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", b)
+                        if m:
+                            x1, y1, x2, y2 = map(int, m.groups())
+                            card_pt = ((x1 + x2) // 2, (y1 + y2) // 2)
+                            break
+                    break
+            if card_pt:
+                adb("shell", "input", "tap", str(card_pt[0]), str(card_pt[1]))
+                time.sleep(2.0)
+                screencap("03-history-detail.png")
+                adb("shell", "input", "keyevent", "4")
+                time.sleep(1.0)
+
+            # 4. Logs tab
+            tap_id("nav_logs", wait=2.0)
+            screencap("04-logs.png")
+
+            # 5. Settings tab
+            tap_id("nav_settings", wait=2.0)
+            screencap("05-settings.png")
+            PY
+
+      - name: Upload UI screenshots artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-screenshots
+          path: screenshots/*.png
+          if-no-files-found: error
+          retention-days: 14
