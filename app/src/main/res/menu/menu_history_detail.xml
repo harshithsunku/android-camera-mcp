@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item
+        android:id="@+id/actionSaveGallery"
+        android:title="@string/history_save_gallery"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/actionShareImage"
+        android:title="@string/history_share"
+        app:showAsAction="ifRoom" />
+    <item
+        android:id="@+id/actionDeleteEntry"
+        android:title="@string/history_delete"
+        app:showAsAction="never" />
+</menu>

@@ -1,0 +1,186 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical">
+
+    <com.google.android.material.appbar.AppBarLayout
+        android:id="@+id/appBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content">
+
+        <com.google.android.material.appbar.MaterialToolbar
+            android:id="@+id/toolbar"
+            android:layout_width="match_parent"
+            android:layout_height="?attr/actionBarSize"
+            app:menu="@menu/menu_history_detail"
+            app:navigationContentDescription="@string/back"
+            app:navigationIcon="?attr/homeAsUpIndicator"
+            app:title="@string/history_detail_title" />
+    </com.google.android.material.appbar.AppBarLayout>
+
+    <androidx.core.widget.NestedScrollView
+        android:id="@+id/scrollDetail"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:clipToPadding="false"
+        android:fillViewport="true">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingBottom="24dp">
+
+            <FrameLayout
+                android:id="@+id/imageContainer"
+                android:layout_width="match_parent"
+                android:layout_height="380dp"
+                android:background="@color/panel_dark"
+                android:visibility="gone"
+                tools:visibility="visible">
+
+                <ImageView
+                    android:id="@+id/imgFull"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@string/camera_title"
+                    android:scaleType="fitCenter" />
+            </FrameLayout>
+
+            <com.google.android.material.card.MaterialCardView
+                style="@style/Widget.App.Card"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginHorizontal="16dp"
+                android:layout_marginTop="16dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TableLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:shrinkColumns="1"
+                        android:stretchColumns="1">
+
+                        <TableRow>
+                            <TextView style="@style/Widget.App.KeyLabel" android:text="@string/history_label_action" />
+                            <TextView android:id="@+id/valAction" style="@style/Widget.App.KeyValue" />
+                        </TableRow>
+
+                        <TableRow>
+                            <TextView style="@style/Widget.App.KeyLabel" android:text="@string/history_label_status" />
+                            <TextView android:id="@+id/valStatus" style="@style/Widget.App.KeyValue" />
+                        </TableRow>
+
+                        <TableRow>
+                            <TextView style="@style/Widget.App.KeyLabel" android:text="@string/history_label_time" />
+                            <TextView android:id="@+id/valTime" style="@style/Widget.App.KeyValue" />
+                        </TableRow>
+
+                        <TableRow>
+                            <TextView style="@style/Widget.App.KeyLabel" android:text="@string/history_label_duration" />
+                            <TextView android:id="@+id/valDuration" style="@style/Widget.App.KeyValue" />
+                        </TableRow>
+
+                        <TableRow>
+                            <TextView style="@style/Widget.App.KeyLabel" android:text="@string/history_label_camera" />
+                            <TextView android:id="@+id/valCamera" style="@style/Widget.App.KeyValue" />
+                        </TableRow>
+
+                        <TableRow android:id="@+id/rowImage">
+                            <TextView style="@style/Widget.App.KeyLabel" android:text="@string/history_label_image" />
+                            <TextView android:id="@+id/valImage" style="@style/Widget.App.KeyValue" />
+                        </TableRow>
+
+                        <TableRow android:id="@+id/rowRequest">
+                            <TextView style="@style/Widget.App.KeyLabel" android:text="@string/history_label_request" />
+                            <TextView android:id="@+id/valRequest" style="@style/Widget.App.KeyValue" />
+                        </TableRow>
+                    </TableLayout>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnViewLogs"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:text="@string/history_view_logs"
+                        android:visibility="gone"
+                        tools:visibility="visible" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <com.google.android.material.card.MaterialCardView
+                android:id="@+id/cardDetail"
+                style="@style/Widget.App.Card"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginHorizontal="16dp"
+                android:visibility="gone"
+                tools:visibility="visible">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/history_label_detail"
+                        android:textAppearance="@style/TextAppearance.App.CardTitle" />
+
+                    <TextView
+                        android:id="@+id/txtDetailBody"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:textAppearance="?attr/textAppearanceBodyMedium"
+                        android:textIsSelectable="true" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <com.google.android.material.card.MaterialCardView
+                android:id="@+id/cardParams"
+                style="@style/Widget.App.Card"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginHorizontal="16dp"
+                android:visibility="gone"
+                tools:visibility="visible">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/history_label_params"
+                        android:textAppearance="@style/TextAppearance.App.CardTitle" />
+
+                    <TextView
+                        android:id="@+id/txtParamsBody"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:fontFamily="monospace"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textIsSelectable="true" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+        </LinearLayout>
+    </androidx.core.widget.NestedScrollView>
+</LinearLayout>

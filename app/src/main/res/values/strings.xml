@@ -3,6 +3,12 @@
     <string name="app_name">Android Camera Agent</string>
     <string name="app_title">Camera Agent</string>
 
+    <!-- Bottom navigation -->
+    <string name="nav_home">Camera</string>
+    <string name="nav_history">History</string>
+    <string name="nav_logs">Logs</string>
+    <string name="nav_settings">Settings</string>
+
     <!-- Status card -->
     <string name="status_title">Status</string>
     <string name="status_stopped">Not connected</string>
@@ -24,30 +30,85 @@
     <string name="commands_count">%1$d ok · %2$d failed</string>
     <string name="busy_now">Working: %1$s</string>
     <string name="stream_off">off</string>
+    <string name="gateway_not_set">Not configured (open Settings)</string>
+    <string name="configure_gateway_first">Configure Gateway host in Settings first</string>
 
-    <!-- Gateway card -->
-    <string name="gateway_title">Gateway</string>
+    <!-- Gateway card / Settings -->
+    <string name="gateway_title">Gateway Connection</string>
     <string name="gateway_host_hint">Gateway host (PC LAN IP)</string>
     <string name="gateway_port_hint">Port</string>
-    <string name="gateway_help">Run \"python main.py gateway\" on the PC (optional: pip install zeroconf for discovery), then enter its LAN IP or tap Discover. The phone keeps working with the screen off.</string>
+    <string name="gateway_help">Run \"android-camera-mcp gateway\" on your PC (with [mdns] for discovery), then enter its LAN IP or tap Discover. The phone keeps working with the screen off.</string>
     <string name="connect">Connect</string>
     <string name="discover">Discover</string>
     <string name="discovering">Scanning LAN…</string>
     <string name="discover_none">No gateway found on the LAN. Enter the host manually.</string>
     <string name="discover_pick">Select gateway</string>
     <string name="disconnect">Disconnect</string>
+    <string name="save">Save</string>
+    <string name="settings_saved">Settings saved</string>
+    <string name="disconnect_to_edit">Disconnect first to change gateway host or port.</string>
     <string name="battery_optimization">Allow background running</string>
     <string name="battery_optimization_help">Battery optimization is on. Android may stop the agent in the background.</string>
+    <string name="battery_ok">Background running allowed ✓</string>
     <string name="error_host">Enter the gateway host</string>
     <string name="error_port">Port must be 1–65535</string>
 
+    <!-- Settings: History -->
+    <string name="settings_history_title">AI Capture &amp; Action History</string>
+    <string name="settings_history_enabled">Save AI operation history</string>
+    <string name="settings_history_preview">Also save preview &amp; analyze frames</string>
+    <string name="settings_history_limit_hint">Max saved operations (10–2000)</string>
+    <string name="settings_history_apply">Apply</string>
+    <string name="settings_history_limit_saved">History limit set to %1$d operations</string>
+    <string name="settings_history_limit_error">Enter a number between 10 and 2000</string>
+    <string name="settings_history_usage">%1$d / %2$d operations · %3$d images · %4$s</string>
+    <string name="settings_device_title">Device &amp; Permissions</string>
+    <string name="settings_cameras_title">Cameras &amp; Capabilities</string>
+    <string name="settings_permissions_ok">Camera permission granted ✓</string>
+    <string name="settings_permissions_missing">Camera permission required</string>
+    <string name="settings_grant_permissions">Grant permissions</string>
+
     <!-- Camera card -->
-    <string name="camera_title">Camera</string>
+    <string name="camera_title">Latest Capture</string>
     <string name="capture_test">Test capture</string>
     <string name="capturing">Capturing…</string>
     <string name="no_image">No picture yet.\nImages taken by the AI appear here.</string>
     <string name="cameras_empty">Camera details appear after Connect.</string>
     <string name="connect_first">Press Connect first: the camera runs in the agent service.</string>
+    <string name="view_history">History</string>
+    <string name="open_settings">Settings</string>
+
+    <!-- History screen -->
+    <string name="history_title">AI History</string>
+    <string name="history_filter_all">All</string>
+    <string name="history_filter_images">Images</string>
+    <string name="history_filter_controls">Controls</string>
+    <string name="history_filter_errors">Errors</string>
+    <string name="history_summary">%1$d / %2$d saved · %3$s</string>
+    <string name="history_empty">No AI operations recorded yet.\nCaptures, previews, analyses, and camera controls appear here.</string>
+    <string name="history_clear">Clear</string>
+    <string name="history_clear_title">Clear history?</string>
+    <string name="history_clear_confirm">Delete all saved AI operation records and captured images from this phone?</string>
+    <string name="history_cleared">History cleared</string>
+    <string name="history_detail_title">Operation Detail</string>
+    <string name="history_share">Share</string>
+    <string name="history_save_gallery">Save to Photos</string>
+    <string name="history_saved_gallery">Saved to Photos</string>
+    <string name="history_save_failed">Could not save image: %1$s</string>
+    <string name="history_delete">Delete</string>
+    <string name="history_deleted">Entry deleted</string>
+    <string name="history_view_logs">View in Logs</string>
+    <string name="history_label_action">Action</string>
+    <string name="history_label_status">Status</string>
+    <string name="history_label_time">Time</string>
+    <string name="history_label_duration">Duration</string>
+    <string name="history_label_camera">Camera</string>
+    <string name="history_label_image">Image</string>
+    <string name="history_label_request">Request ID</string>
+    <string name="history_label_detail">Result / Detail</string>
+    <string name="history_label_params">Parameters</string>
+    <string name="history_status_ok">OK</string>
+    <string name="history_status_error">ERROR</string>
 
     <!-- Log card -->
     <string name="log_title">Activity log</string>
@@ -77,6 +138,7 @@
     <string name="logs_clear_confirm">Delete every stored log row on this phone? This cannot be undone.</string>
     <string name="logs_close">Close</string>
     <string name="logs_filter_request">This request</string>
+    <string name="logs_open_fullscreen">Full view</string>
     <string name="crash_title">The app stopped last time</string>
     <string name="crash_copy">Copy report</string>
     <string name="crash_dismiss">Dismiss</string>

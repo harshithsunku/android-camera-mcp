@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import com.androidcameramcp.agent.camera.CameraController
 import com.androidcameramcp.agent.vision.SceneAnalyzer
 import com.androidcameramcp.agent.camera.CameraOpException
+import com.androidcameramcp.agent.history.ActionHistory
 import com.androidcameramcp.agent.log.TraceLog
 import com.androidcameramcp.agent.transport.TcpClient
 import kotlinx.coroutines.CancellationException
@@ -122,6 +123,7 @@ class AgentCore(
         val data: JSONObject,
         val image: CameraController.CaptureResult? = null,
         val source: String = "",
+        val historyImage: CameraController.CaptureResult? = image,
     )
 
     fun start(host: String, port: Int) {
@@ -321,30 +323,41 @@ class AgentCore(
         onEvent(AgentEvent.CommandStarted(action, requestId))
 
         var errorCode: String? = null
+        var errorMessage: String? = null
+        var completedReply: Reply? = null
         try {
             val reply = withTimeout(budgetMs) { execute(action, params, timing) }
+            completedReply = reply
             reply.data.put("timing_ms", timing.toJson())
-            if (!sendReply(requestId, reply)) errorCode = "SEND_FAILED"
+            if (!sendReply(requestId, reply)) {
+                errorCode = "SEND_FAILED"
+                errorMessage = "Could not send response over TCP"
+            }
             reply.image?.let { onEvent(AgentEvent.Image(reply.source, it)) }
         } catch (e: TimeoutCancellationException) {
             errorCode = "REQUEST_TIMEOUT"
-            replyError(requestId, errorCode, "Phone gave up on $action after $budgetMs ms")
+            errorMessage = "Phone gave up on $action after $budgetMs ms"
+            replyError(requestId, errorCode, errorMessage)
         } catch (e: CancellationException) {
             throw e
         } catch (e: CameraOpException) {
             errorCode = e.code
-            replyError(requestId, e.code, e.message ?: e.code)
+            errorMessage = e.message ?: e.code
+            replyError(requestId, e.code, errorMessage)
         } catch (e: JSONException) {
             errorCode = "INVALID_ARGUMENT"
-            replyError(requestId, errorCode, e.message ?: "bad params")
+            errorMessage = e.message ?: "bad params"
+            replyError(requestId, errorCode, errorMessage)
         } catch (e: OutOfMemoryError) {
             errorCode = "INTERNAL_ERROR"
+            errorMessage = "Phone ran out of memory; use a smaller image size"
             TraceLog.e(tag, "Out of memory in $action", e)
-            replyError(requestId, errorCode, "Phone ran out of memory; use a smaller image size")
+            replyError(requestId, errorCode, errorMessage)
         } catch (e: Exception) {
             errorCode = "INTERNAL_ERROR"
+            errorMessage = e.message ?: e.javaClass.simpleName
             TraceLog.e(tag, "Command $action failed", e)
-            replyError(requestId, errorCode, e.message ?: e.javaClass.simpleName)
+            replyError(requestId, errorCode, errorMessage)
         } finally {
             val ms = timing.elapsed()
             if (errorCode == null) {
@@ -355,6 +368,22 @@ class AgentCore(
             } else {
                 TraceLog.w(tag, "<- $action [$requestId] $errorCode ${ms}ms")
             }
+            val reply = completedReply
+            val histImg = reply?.historyImage
+            val sourceLabel = reply?.source?.takeIf { it.isNotEmpty() } ?: defaultSourceLabel(action)
+            val detail = buildHistoryDetail(action, reply?.data, errorCode, errorMessage)
+            ActionHistory.record(
+                action = action,
+                source = sourceLabel,
+                requestId = requestId.ifEmpty { null },
+                ok = errorCode == null,
+                errorCode = errorCode,
+                durationMs = ms,
+                cameraId = histImg?.cameraId ?: camera.activeCameraId,
+                image = histImg,
+                paramsSummary = if (params.length() > 0) compact(params) else null,
+                detail = detail,
+            )
             onEvent(AgentEvent.CommandFinished(action, requestId, errorCode == null, errorCode, ms))
         }
     }
@@ -546,9 +575,9 @@ class AgentCore(
             analysis.put("height", captured.height)
             analysis.put("bytes", captured.jpeg.size)
             analysis.put("payload_follows", true)
-            Reply(analysis, captured, "AI analyze")
+            Reply(analysis, captured, "AI analyze", historyImage = captured)
         } else {
-            Reply(analysis)
+            Reply(analysis, image = null, source = "AI analyze", historyImage = captured)
         }
     }
 
@@ -740,6 +769,65 @@ class AgentCore(
         return if (s.length > 160) s.take(157) + "..." else s
     }
 
+    private fun defaultSourceLabel(action: String): String = when (action) {
+        "capture" -> "AI capture"
+        "preview_frame" -> "AI preview"
+        "analyze" -> "AI analyze"
+        "set_zoom" -> "Set zoom"
+        "set_torch" -> "Set torch"
+        "set_flash" -> "Set flash"
+        "set_focus" -> "Set focus"
+        "set_exposure" -> "Set exposure"
+        "select_camera" -> "Switch lens"
+        "stream_start" -> "Stream start"
+        "stream_stop" -> "Stream stop"
+        "get_status" -> "Status check"
+        else -> action
+    }
+
+    private fun buildHistoryDetail(
+        action: String,
+        data: JSONObject?,
+        errorCode: String?,
+        errorMessage: String?,
+    ): String? {
+        if (errorCode != null) {
+            return if (!errorMessage.isNullOrBlank() && errorMessage != errorCode) {
+                "$errorCode: $errorMessage"
+            } else {
+                errorCode
+            }
+        }
+        if (data == null) return null
+        return when (action) {
+            "analyze" -> {
+                val summary = data.optString("summary", "")
+                val text = data.optString("text", "").replace('\n', ' ').trim()
+                buildString {
+                    if (summary.isNotEmpty()) append(summary)
+                    if (text.isNotEmpty()) {
+                        if (isNotEmpty()) append(" · ")
+                        append('"').append(text.take(120)).append('"')
+                    }
+                }.ifEmpty { null }
+            }
+            "capture" -> {
+                val parts = mutableListOf<String>()
+                data.optString("preset", "").takeIf { it.isNotEmpty() }?.let { parts += "preset=$it" }
+                if (data.has("crop")) parts += "ROI crop"
+                parts.joinToString(" · ").ifEmpty { null }
+            }
+            "preview_frame" -> if (data.has("crop")) "ROI crop" else null
+            "set_zoom" -> "zoom ${"%.2f".format(data.optDouble("zoom_ratio", 1.0))}x"
+            "set_torch" -> if (data.optBoolean("enabled", false)) "torch ON" else "torch OFF"
+            "set_flash" -> "flash ${data.optString("mode", "off")}"
+            "set_focus" -> data.optString("mode", "").takeIf { it.isNotEmpty() }?.let { "focus $it" }
+            "set_exposure" -> "EV ${data.optInt("exposure_compensation", 0)}"
+            "select_camera" -> "camera ${data.optString("camera_id", "?")}"
+            else -> null
+        }
+    }
+
     /** Capture for the on-phone "Test capture" button. */
     suspend fun localCapture(): CameraController.CaptureResult {
         if (!captureBusy.compareAndSet(false, true)) {
@@ -748,7 +836,20 @@ class AgentCore(
         try {
             val t0 = SystemClock.elapsedRealtime()
             val r = withCamera(null) { camera.capture(95, LOCAL_PREVIEW_MAX, LOCAL_PREVIEW_MAX) }
-            TraceLog.i(tag, "Local test capture ${r.width}x${r.height} in ${SystemClock.elapsedRealtime() - t0} ms")
+            val elapsed = SystemClock.elapsedRealtime() - t0
+            TraceLog.i(tag, "Local test capture ${r.width}x${r.height} in $elapsed ms")
+            ActionHistory.record(
+                action = "test_capture",
+                source = "Test capture",
+                requestId = null,
+                ok = true,
+                errorCode = null,
+                durationMs = elapsed,
+                cameraId = r.cameraId,
+                image = r,
+                paramsSummary = null,
+                detail = "Manual on-phone capture",
+            )
             onEvent(AgentEvent.Image("Test capture", r))
             return r
         } finally {

@@ -103,6 +103,13 @@ class LogActivity : AppCompatActivity() {
             }
         }
 
+        val initialRequestId = intent?.getStringExtra(EXTRA_REQUEST_ID)?.takeIf { it.isNotBlank() }
+        if (initialRequestId != null) {
+            query = query.copy(requestId = initialRequestId)
+            binding.chipRequest.text = initialRequestId
+            binding.chipRequest.isVisible = true
+        }
+
         observeLive()
         reload()
     }
@@ -331,6 +338,7 @@ class LogActivity : AppCompatActivity() {
     }
 
     companion object {
+        const val EXTRA_REQUEST_ID = "request_id"
         private const val TAG = "LogView"
         private const val PAGE_SIZE = 300
         private const val LIVE_BATCH = 500

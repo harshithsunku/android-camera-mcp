@@ -2,6 +2,7 @@ package com.androidcameramcp.agent
 
 import android.app.Application
 import android.os.Build
+import com.androidcameramcp.agent.history.ActionHistory
 import com.androidcameramcp.agent.log.TraceLog
 
 class AgentApp : Application() {
@@ -9,6 +10,7 @@ class AgentApp : Application() {
         super.onCreate()
         TraceLog.init(this)
         TraceLog.installCrashHandler()
+        ActionHistory.init(this)
         val version = try {
             packageManager.getPackageInfo(packageName, 0).versionName
         } catch (_: Exception) {
