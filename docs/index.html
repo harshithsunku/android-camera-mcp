@@ -139,6 +139,41 @@
           <li><strong>Observability &amp; LAN Discovery:</strong> Built-in mDNS/NSD discovery (<code>_android-camera-mcp._tcp</code> + <strong>Discover</strong> button), per-command timing breakdown, phone-side SQLite log viewer, and automatic log sync to <code>~/.android-camera-mcp/device-logs/</code>.</li>
         </ul>
 
+        <h2>Android App UI (4 Dedicated Tabs)</h2>
+        <p>The Android Camera Agent splits into four spacious Material 3 tabs — <strong>Camera</strong>, <strong>History</strong> (configurable retention, default 200 AI operations &amp; captured images with Share / Save to Photos / jump to Logs), <strong>Logs</strong> (full-screen SQLite trace viewer), and <strong>Settings</strong> (Gateway IP/port, mDNS Discover, history limit, permissions, and camera capabilities):</p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:16px 0;">
+          <figure style="margin:0;text-align:center;">
+            <a href="screenshots/01-camera.png" target="_blank" rel="noopener">
+              <img src="screenshots/01-camera.png" alt="Camera and Status tab" style="width:100%;border-radius:12px;border:1px solid var(--border);" loading="lazy" />
+            </a>
+            <figcaption style="font-size:0.85em;margin-top:6px;opacity:0.8;">Camera &amp; Status</figcaption>
+          </figure>
+          <figure style="margin:0;text-align:center;">
+            <a href="screenshots/02-history.png" target="_blank" rel="noopener">
+              <img src="screenshots/02-history.png" alt="AI History tab" style="width:100%;border-radius:12px;border:1px solid var(--border);" loading="lazy" />
+            </a>
+            <figcaption style="font-size:0.85em;margin-top:6px;opacity:0.8;">AI History (200 ops)</figcaption>
+          </figure>
+          <figure style="margin:0;text-align:center;">
+            <a href="screenshots/03-history-detail.png" target="_blank" rel="noopener">
+              <img src="screenshots/03-history-detail.png" alt="Operation Detail view" style="width:100%;border-radius:12px;border:1px solid var(--border);" loading="lazy" />
+            </a>
+            <figcaption style="font-size:0.85em;margin-top:6px;opacity:0.8;">Operation Detail</figcaption>
+          </figure>
+          <figure style="margin:0;text-align:center;">
+            <a href="screenshots/04-logs.png" target="_blank" rel="noopener">
+              <img src="screenshots/04-logs.png" alt="Live Logs tab" style="width:100%;border-radius:12px;border:1px solid var(--border);" loading="lazy" />
+            </a>
+            <figcaption style="font-size:0.85em;margin-top:6px;opacity:0.8;">Live Logs</figcaption>
+          </figure>
+          <figure style="margin:0;text-align:center;">
+            <a href="screenshots/05-settings.png" target="_blank" rel="noopener">
+              <img src="screenshots/05-settings.png" alt="Settings tab" style="width:100%;border-radius:12px;border:1px solid var(--border);" loading="lazy" />
+            </a>
+            <figcaption style="font-size:0.85em;margin-top:6px;opacity:0.8;">Settings</figcaption>
+          </figure>
+        </div>
+
         <h2>Architecture</h2>
         <pre><code>┌───────────────────────────────────────────────┐
 │ Android Camera Agent (v0.5.0)                 │  Kotlin · CameraX · LifecycleService

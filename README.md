@@ -15,7 +15,7 @@
 
 Android Camera MCP connects a **Kotlin / CameraX Android foreground service agent** to a decoupled **Python asyncio Camera Gateway** and **MCP Server**, giving multimodal AI assistants such as **Antigravity**, **Claude Desktop / Claude Code**, **Cursor**, **Kiro**, and custom LLM agents real-world visual perception, offline on-device ML Kit OCR/barcodes, and hardware camera controls (snapshot capture, phone-side ROI crop, optical/digital zoom, lens switching, torch, flash, autofocus/manual focus, and exposure compensation) over your local network — with zero cloud dependency.
 
-[Guide Site](https://sinhsac.github.io/android-camera-mcp/) · [PyPI](https://pypi.org/project/android-camera-mcp/) · [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.sinhsac%2Fandroid-camera-mcp/versions/latest) · [Download APK](https://github.com/sinhsac/android-camera-mcp/releases) · [Quick Start](#quick-start) · [Install](docs/INSTALL.md) · [MCP Tools](#available-mcp-tools) · [Architecture](#architecture) · [Documentation](#documentation)
+[Guide Site](https://sinhsac.github.io/android-camera-mcp/) · [PyPI](https://pypi.org/project/android-camera-mcp/) · [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.sinhsac%2Fandroid-camera-mcp/versions/latest) · [Screenshots](#android-app-screenshots) · [Download APK](https://github.com/sinhsac/android-camera-mcp/releases) · [Quick Start](#quick-start) · [MCP Tools](#available-mcp-tools) · [Documentation](#documentation)
 
 ---
 
@@ -34,7 +34,16 @@ Android Camera MCP connects a **Kotlin / CameraX Android foreground service agen
 - **Capture presets**: `general`, `document`, `macro`, `low_light` via the `preset` argument on `camera_capture` (explicit params always win).
 - **mDNS discovery**: gateway advertises `_android-camera-mcp._tcp` when `zeroconf` is installed; the app has a **Discover** button.
 - **Phone log upload**: unsynced SQLite rows are pushed to the gateway (`~/.android-camera-mcp/device-logs/`).
+- **4-Tab Android UI & Configurable AI Capture History**: Dedicated **Camera**, **History**, **Logs**, and **Settings** tabs. Automatically records AI captures, previews, ML Kit analyses, and camera controls on-device (default **200** recent operations, configurable `10–2000` in Settings) with full-resolution viewer, Share, Save to Photos, and one-tap jump to matching request logs.
 - **One-Scan APK Releases**: Every build is compiled and tested in GitHub Actions with an auto-generated **QR code**, SHA-256 checksum, and Release Notes.
+
+---
+
+## Android App Screenshots
+
+| Camera & Status | AI Capture History (200 ops) | Operation Detail | Live Logs | Settings |
+| :---: | :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/01-camera.png" width="180" alt="Camera and Status tab" /> | <img src="docs/screenshots/02-history.png" width="180" alt="AI History tab with thumbnails" /> | <img src="docs/screenshots/03-history-detail.png" width="180" alt="Operation Detail viewer" /> | <img src="docs/screenshots/04-logs.png" width="180" alt="Live SQLite Logs tab" /> | <img src="docs/screenshots/05-settings.png" width="180" alt="Settings tab" /> |
 
 ---
 

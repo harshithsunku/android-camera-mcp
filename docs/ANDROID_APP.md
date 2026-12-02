@@ -24,34 +24,28 @@ Important Camera2 areas to investigate:
 
 The exact feature set depends on Android version, OEM implementation and active camera.
 
-## App screen (v0.3.0)
+## App screens (v0.5.1)
 
-One scrolling Material 3 screen with four cards:
+Material 3 navigation shell with four dedicated bottom-navigation tabs so each area has full screen space instead of one long scrolling screen:
 
-1. **Status**
-   - Colored state dot: grey not connected, amber connecting, green online, red waiting for gateway
-   - Online duration, connection detail, command in progress, camera errors
-   - Device ID, gateway, last contact (seconds since the last frame from the gateway)
-   - Commands ok/failed, last command with result and duration
-   - Stream state, battery / temperature / thermal status
-2. **Gateway**
-   - Host and port (locked while connected), Connect / Discover / Disconnect
-   - "Allow background running" when battery optimization is on
-3. **Camera**
-   - Last picture, including the ones the AI took, with size, camera and time
-   - Test capture
-   - Camera list with zoom range, max JPEG size, controls, and whether live frames work
-4. **Activity log**
-   - Last 200 INFO/WARN/ERROR lines of the current run (warnings orange, errors red)
-   - *All logs* opens the log screen; *Clear* empties this card only
+1. **Camera (`HomeFragment`)**
+   - Status card: colored state dot (grey stopped, amber connecting, green online, red waiting), uptime, detail, active command, camera errors, quick **Connect / Disconnect / Settings** buttons, gateway, last contact, commands ok/failed, last command, stream state, and phone battery/thermal summary.
+   - Battery optimization warning banner (only shown when battery optimization is enabled).
+   - Spacious **Latest Capture** preview (tap to open in Operation Detail), **Test capture**, and **History** shortcut.
+2. **History (`HistoryFragment` + `HistoryDetailActivity`)**
+   - Persistent SQLite history (`databases/history.db`) + private JPEG storage (`files/history_images/`) recording AI captures, previews, ML Kit analyses, manual test captures, and hardware control commands.
+   - Configurable retention limit (default **200** recent operations, configurable `10–2000` in Settings); older rows and their JPEG files are pruned automatically.
+   - Filter chips (**All**, **Images**, **Controls**, **Errors**), storage summary, and **Clear** action.
+   - Tapping any entry opens **Operation Detail**: full-resolution image viewer, structured metadata, **Share** (via `FileProvider`), **Save to Photos** (`MediaStore`), **Delete**, and **View in Logs** (deep-links to `LogActivity` filtered by `request_id`).
+3. **Logs (`LogsFragment` + `LogActivity`)**
+   - Full-height live SQLite log viewer with search, level filter chips (**All**, **Info+**, **Warn+**, **Errors**), **This run** toggle, **Pause/Resume**, tap row for full stack trace, and **Full view** (`LogActivity` with Share / Copy / Delete all).
+4. **Settings (`SettingsFragment`)**
+   - **Gateway Connection**: host & port (locked while connected), **Discover** (mDNS `_android-camera-mcp._tcp`), **Save**, and **Connect / Disconnect**.
+   - **AI Capture & Action History**: enable/disable toggle, save preview/analyze frames toggle, preset chips (`50 / 100 / 200 / 500 / 1000`) + custom numeric limit (`10–2000`), storage readout, and **Clear**.
+   - **Device & Permissions**: Device ID, camera permission status, battery optimization exemption (**Allow background running**).
+   - **Cameras & Capabilities**: full per-lens zoom/resolution/control list.
 
-The notification shows the connection state and has a Disconnect action.
-
-**Log screen** (*All logs*): every stored row, newest first.
-- Filter by level (All / Info+ / Warn+ / Errors), *This run*, and free text (message, tag, request id).
-- New rows appear live; *Pause* freezes the list. Older rows load while scrolling.
-- Tap a row for full time, thread, session, request id, message and stack trace; *This request* shows every line of that command.
-- Menu: *Share* / *Copy* (current filter, up to 5,000 rows), *Delete all logs*.
+The foreground notification shows the connection state and has a Disconnect action.
 
 ## Logs
 
