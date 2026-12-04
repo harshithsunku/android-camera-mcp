@@ -30,6 +30,8 @@ from ..protocol.framing import FrameDecoder, FramingError, MessageKind
 from ..protocol.messages import CommandMessage, ErrorCodes, parse_control
 
 from .connection import AwaitingPayload, DeviceConnection
+from .capture_cache import CaptureCache
+from .capture_image import normalized_crop, preview_jpeg, zoom_jpeg
 from .log_store import DeviceLogStore
 from .rate_limit import RateLimited, RateLimiter
 from .registry import DeviceInfo, DeviceRegistry
@@ -119,6 +121,7 @@ class GatewayServer:
             max_queue=max_queue_per_device,
         )
         self.log_store = log_store or DeviceLogStore()
+        self.capture_cache = CaptureCache()
         self._server: Optional[asyncio.AbstractServer] = None
         self._janitor_task: Optional[asyncio.Task] = None
         self._connections: Set[DeviceConnection] = set()
@@ -746,6 +749,7 @@ class GatewayServer:
         focus_y: Optional[float] = None,
         privacy_blur: Optional[bool] = None,
         timeout: float = 45.0,
+        keep: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Capture a still. width/height/max_dimension are an upper bound; the
         phone downsizes while keeping the aspect ratio and never upscales.
@@ -759,16 +763,20 @@ class GatewayServer:
 
         focus_x/focus_y: optional normalized point (0..1, upright coords) to
         focus and meter on before the shot. Both must be set together.
+
+        keep: request the full-resolution JPEG, cache it, and return a small
+        display copy plus a capture_id for later local zooms.
         """
         params: Dict[str, Any] = {"quality": max(1, min(100, int(jpeg_quality)))}
-        for name, value in (("width", width), ("height", height)):
+        size_limits = () if keep else (("width", width), ("height", height))
+        for name, value in size_limits:
             if value is not None:
                 if int(value) <= 0:
                     return error_result(
                         ErrorCodes.INVALID_ARGUMENT, f"{name} must be positive"
                     )
                 params[name] = int(value)
-        if max_dimension is not None:
+        if max_dimension is not None and not keep:
             if int(max_dimension) <= 0:
                 return error_result(
                     ErrorCodes.INVALID_ARGUMENT, "max_dimension must be positive"
@@ -817,9 +825,83 @@ class GatewayServer:
         if privacy_blur:
             params["privacy_blur"] = True
 
-        return await self.send_command(
+        result = await self.send_command(
             device_id, "capture", params=params, timeout=timeout, was_capture=True
         )
+        if not keep or not result.get("success"):
+            return result
+        full_jpeg = result.get("image")
+        if not full_jpeg:
+            return error_result(ErrorCodes.CAPTURE_FAILED, "capture returned no JPEG to keep")
+        try:
+            display, width, height, full_width, full_height = preview_jpeg(
+                full_jpeg, int(max_dimension) if max_dimension else 1600
+            )
+            capture_id = self.capture_cache.put(
+                device_id, full_jpeg, {**(result.get("data") or {}), "device_id": device_id}
+            )
+        except ValueError as exc:
+            return error_result(ErrorCodes.INVALID_ARGUMENT, str(exc))
+        except OSError as exc:
+            return error_result(ErrorCodes.CAPTURE_FAILED, f"invalid JPEG from phone: {exc}")
+        result["image"] = display
+        result["data"] = {
+            **(result.get("data") or {}),
+            "width": width,
+            "height": height,
+            "capture_id": capture_id,
+            "full_width": full_width,
+            "full_height": full_height,
+            "full_bytes": len(full_jpeg),
+            "kept": True,
+        }
+        return result
+
+    async def zoom(
+        self,
+        capture_id: str,
+        crop_x: Optional[float] = None,
+        crop_y: Optional[float] = None,
+        crop_w: Optional[float] = None,
+        crop_h: Optional[float] = None,
+        max_dimension: int = 1600,
+        jpeg_quality: int = 90,
+        original: bool = False,
+    ) -> Dict[str, Any]:
+        """Return a native-pixel crop from one cached still; never contact the phone."""
+        started = time.monotonic()
+        cached = self.capture_cache.get(capture_id)
+        if cached is None:
+            return error_result(
+                ErrorCodes.INVALID_ARGUMENT, f"unknown or expired capture_id {capture_id!r}"
+            )
+        jpeg, meta = cached
+        try:
+            crop = (0.0, 0.0, 1.0, 1.0) if original else normalized_crop(
+                crop_x, crop_y, crop_w, crop_h
+            )
+            image, width, height, source_width, source_height = zoom_jpeg(
+                jpeg, crop, int(max_dimension), int(jpeg_quality), original=original
+            )
+        except (TypeError, ValueError) as exc:
+            return error_result(ErrorCodes.INVALID_ARGUMENT, str(exc))
+        except OSError as exc:
+            return error_result(ErrorCodes.CAPTURE_FAILED, f"invalid cached JPEG: {exc}")
+        x, y, w, h = crop
+        return {
+            "success": True,
+            "data": {
+                "capture_id": capture_id,
+                "device_id": meta.get("device_id"),
+                "width": width,
+                "height": height,
+                "crop": {"x": x, "y": y, "w": w, "h": h},
+                "source_width": source_width,
+                "source_height": source_height,
+            },
+            "image": image,
+            "timing": {"total_ms": _ms(time.monotonic() - started)},
+        }
 
     async def preview(
         self,

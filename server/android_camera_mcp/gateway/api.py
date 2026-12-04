@@ -54,6 +54,7 @@ _CAPTURE_KEYS = {
     "focus_x",
     "focus_y",
     "privacy_blur",
+    "keep",
     "timeout",
 }
 
@@ -166,6 +167,15 @@ class ApiServer:
             if "timeout" in kwargs:
                 kwargs["timeout"] = min(float(kwargs["timeout"]), MAX_COMMAND_TIMEOUT_S)
             return encode_result(await gw.capture(**kwargs))
+        if method == "zoom":
+            allowed = {
+                "capture_id", "crop_x", "crop_y", "crop_w", "crop_h",
+                "max_dimension", "jpeg_quality", "original",
+            }
+            unknown = set(params) - allowed
+            if unknown:
+                raise ValueError(f"Unknown zoom params: {sorted(unknown)}")
+            return encode_result(await gw.zoom(**params))
         if method == "status":
             return encode_result(await gw.status(str(params["device_id"])))
         if method == "analyze":

@@ -36,6 +36,7 @@ from android_camera_mcp.imaging import (
 from .gateway_client import GatewayUnavailable
 from .bench_tools import register_bench_tools
 from .ml_tools import register_ml_tools
+from .zoom_tools import register_zoom_tools
 from .prompts import register_prompts
 from .saving import SUFFIXES, CaptureArchive, resolve_save_path, save_jpeg
 from .views import ViewStore, normalize_name
@@ -64,6 +65,9 @@ Workflow:
    camera_capture with those crop_* and max_dimension=1600. The phone crops
    before upload. zoom_ratio zooms the optics/digital FOV first; crop zooms
    further into the resulting frame.
+   For several close-ups of one instant, take camera_capture(keep=true) once,
+   then camera_zoom(capture_id=..., crop_cell=...) repeatedly; use tiles to
+   read a whole board from that same capture.
 8. Prefer camera_analyze first when you need text, meter readings, labels or
    barcodes: OCR and barcodes run on the phone and return JSON (boxes + text)
    with no large image. Use the returned crop boxes with camera_capture.
@@ -770,6 +774,7 @@ def create_mcp_server(
         crop_cell: Optional[str] = None,
         view: Optional[str] = None,
         privacy_blur: Optional[bool] = None,
+        keep: bool = False,
     ) -> list:
         """Capture a JPEG still, optionally cropped on the phone, and return it.
 
@@ -799,6 +804,8 @@ def create_mcp_server(
         for phone-side cropping (inside crop_* when all four are set).
         view: apply a saved setup and use its crop; crop_cell selects a cell
         inside that crop. A scene match score is reported for the full view.
+        keep: cache the full-resolution JPEG at the gateway and return a small
+        display copy with a capture_id. With save_to, save the full original.
         """
         params = {key: value for key, value in locals().items() if value is not None}
         gate = await _missing_feature(device_id, "privacy_blur") if privacy_blur else None
@@ -829,11 +836,7 @@ def create_mcp_server(
             apply_error = await _apply_view(device_id, view_data)
             if apply_error:
                 return [TextContent(type="text", text=f"Capture failed: view {view_data['name']} {apply_error}")]
-        return await _image_call(
-            "camera_capture",
-            device_id,
-            "Capture",
-            backend.capture(
+        capture_request = backend.capture(
                 device_id=device_id,
                 camera_id=camera_id,
                 width=width,
@@ -853,13 +856,53 @@ def create_mcp_server(
                 focus_x=focus_x,
                 focus_y=focus_y,
                 privacy_blur=True if privacy_blur else None,
-            ),
-            params,
+                **({"keep": True} if keep else {}),
+            )
+        kept_result = None
+        keep_save_note = ""
+
+        async def _capture_and_save_original():
+            nonlocal kept_result, keep_save_note
+            kept_result = await capture_request
+            if kept_result.get("success") and save_to is not None:
+                capture_id = (kept_result.get("data") or {}).get("capture_id")
+                if capture_id is None:
+                    keep_save_note = ", save failed: no capture_id received"
+                else:
+                    try:
+                        original = await backend.zoom(capture_id, original=True)
+                    except Exception as exc:
+                        keep_save_note = f", save failed: {_gateway_error(exc)}"
+                    else:
+                        keep_save_note = (
+                            _persist_image(original, "camera_capture", device_id, params, returned_image=False)
+                            if original.get("success") else f", save failed: {_err_text(original)}"
+                        )
+            return kept_result
+
+        contents = await _image_call(
+            "camera_capture",
+            device_id,
+            "Capture",
+            _capture_and_save_original() if keep else capture_request,
+            {**params, "save_to": None} if keep else params,
             grid=grid_spec,
             crop_note=crop_note,
             view=view_data,
             check_match=check_match,
         )
+        if keep and kept_result and kept_result.get("success"):
+            data = kept_result.get("data") or {}
+            capture_id = data.get("capture_id")
+            if capture_id:
+                contents[0] = TextContent(
+                    type="text",
+                    text=contents[0].text + (
+                        f", capture_id={capture_id} (full {data.get('full_width')}x{data.get('full_height')})"
+                        f" — zoom with camera_zoom(capture_id=...){keep_save_note}"
+                    ),
+                )
+        return contents
 
     @mcp.tool()
     async def camera_preview(
@@ -1369,5 +1412,6 @@ def create_mcp_server(
     )
     register_bench_tools(mcp, backend, **helpers)
     register_ml_tools(mcp, backend, **helpers)
+    register_zoom_tools(mcp, backend, **helpers)
     register_prompts(mcp)
     return mcp

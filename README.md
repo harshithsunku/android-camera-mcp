@@ -62,7 +62,7 @@ Android Camera MCP connects a **Kotlin / CameraX Android foreground service agen
 flowchart LR
     A["Android Camera Agent<br/>(Kotlin + CameraX LifecycleService)<br/>Capture, ROI Crop & ML Kit OCR"]
     B["Camera Gateway Daemon<br/>(android-camera-mcp gateway)<br/>TCP :8765 & Local API 127.0.0.1:8766"]
-    C["MCP Server (stdio)<br/>(uvx android-camera-mcp)<br/>15 Typed Camera Tools"]
+    C["MCP Server (stdio)<br/>(uvx android-camera-mcp)<br/>Typed Camera Tools"]
     D["AI Agents / MCP Clients<br/>(Antigravity, Claude, Cursor, Kiro)"]
 
     A -- "Persistent TCP :8765<br/>Framed JSON + Binary JPEG" --> B
@@ -170,7 +170,7 @@ Or if running from a local git clone:
 
 ## Available MCP Tools
 
-The MCP server exposes **19 tools** via `FastMCP`:
+The MCP server exposes camera tools via `FastMCP`:
 
 | Category | Tool | Description | Key Parameters |
 | :--- | :--- | :--- | :--- |
@@ -178,7 +178,8 @@ The MCP server exposes **19 tools** via `FastMCP`:
 | **Discovery** | `camera_info` | Inspect per-camera capabilities (zoom/EV ranges, flash, manual focus), features, queue and pending commands | `device_id` |
 | **Discovery** | `camera_status` | Live phone state: idle/capturing/streaming, battery, temperature, thermal status, uptime | `device_id` |
 | **Analysis** | `camera_analyze` | Offline on-device ML Kit OCR, QR/barcodes, and exposure/focus hints (compact JSON + normalized crop boxes, no large JPEG by default) | `device_id`, `max_dimension`, `still`, `include_image`, `ocr`, `barcodes`, `stats`, `crop_x/y/w/h`, `crop_cell`, `view`, `save_to`, `overwrite` |
-| **Capture** | `camera_capture` | Capture an upright JPEG still (`1600px` long edge default; `0` = full sensor) with presets and phone-side ROI crop | `device_id`, `camera_id`, `max_dimension`, `width`, `height`, `jpeg_quality`, `zoom_ratio`, `torch`, `flash_mode`, `focus_mode`, `exposure_compensation`, `preset`, `crop_x/y/w/h`, `grid`, `crop_cell`, `view`, `focus_x/y`, `save_to`, `overwrite` |
+| **Capture** | `camera_capture` | Capture an upright JPEG still (`1600px` long edge default; `0` = full sensor) with presets and phone-side ROI crop; `keep=true` caches the full JPEG and returns a display copy plus `capture_id` | `device_id`, `camera_id`, `max_dimension`, `width`, `height`, `jpeg_quality`, `zoom_ratio`, `torch`, `flash_mode`, `focus_mode`, `exposure_compensation`, `preset`, `crop_x/y/w/h`, `grid`, `crop_cell`, `view`, `focus_x/y`, `keep`, `save_to`, `overwrite` |
+| **Capture** | `camera_zoom` | Crop or tile one kept full-resolution still without another shutter; save a zoom or the original | `capture_id`, `crop_x/y/w/h`, `crop_cell`, `grid`, `tiles`, `max_dimension`, `jpeg_quality`, `save_to`, `overwrite`, `save_original` |
 | **Capture** | `camera_preview` | Fast low-resolution frame from the live feed (`640px` default) with optional ROI crop for framing checks | `device_id`, `max_dimension`, `jpeg_quality`, `crop_x/y/w/h`, `grid`, `crop_cell`, `view`, `save_to`, `overwrite` |
 | **Views** | `camera_view_save` | Save lens, zoom, focus, exposure, torch, crop and scene reference | `device_id`, `name`, `note`, `crop_x/y/w/h`, `crop_cell`, `grid`, `refresh` |
 | **Views** | `camera_view_list` | List saved views for a device | `device_id` |

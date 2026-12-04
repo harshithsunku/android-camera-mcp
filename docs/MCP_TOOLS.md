@@ -47,10 +47,23 @@ Inputs:
 - `focus_x`, `focus_y` (0..1, upright, same coords as `crop_*`): focus and meter on this point before the shot, then hold it (needs `focus_point`)
 - `save_to` (optional JPEG path), `overwrite` (default false)
 - `view` (optional saved view name): apply its camera settings and crop before capture
+- `keep` (default false): cache the full-resolution phone JPEG and return a smaller display copy plus `capture_id`; `save_to` writes the untouched full-resolution JPEG when `keep=true`
 
 Recommended framing workflow: `camera_preview` → pick ROI → `camera_capture(crop_*=..., max_dimension=1600)` (optionally with `zoom_ratio`).
 
 Returns a text line with size, camera id and timing, plus the image.
+
+### One shutter, many zooms
+
+Use `camera_capture(device_id="phone-1", keep=true, grid="8x6")` once. The phone sends one full-resolution upright JPEG to the gateway; the MCP result shows a display copy (1600 px long edge by default) and reports a `capture_id` and full image dimensions. Then call `camera_zoom(capture_id="cap-…", crop_cell="C4", grid="8x6")` for a close-up. Repeat with other cells or normalized crop coordinates to inspect the same instant without another shutter, focus or exposure change. Use `tiles="2x2"` to read a whole board as separately sized A1, B1, A2 and B2 images.
+
+Kept JPEGs live in gateway memory for up to five minutes. The cache holds at most three captures per device and 80 MiB overall, evicting least recently used captures when full. An evicted or expired ID returns `INVALID_ARGUMENT`. Keep the initial capture uncropped if later zooms need access to the whole frame; any `crop_*` or `crop_cell` on `camera_capture` is still applied on the phone before caching.
+
+### `camera_zoom`
+
+Inputs: `capture_id` (required), optional `crop_x`, `crop_y`, `crop_w`, `crop_h` (all four together, normalized to the cached upright JPEG), `crop_cell` with `grid` (default `8x6`; a cell is selected inside an explicit crop), `tiles` (`COLSxROWS`, up to `4x4`), `max_dimension` (default 1600, per returned image or tile), `jpeg_quality` (1–100, default 90), `save_to`, `overwrite` (default false), and `save_original` (default false).
+
+The gateway crops at source pixel density, then downsizes only if the crop exceeds `max_dimension`. A quarter-width, quarter-height crop of a 4000 px JPEG is 1000 px wide. The result includes the zoom dimensions, source dimensions, crop box, and timing. `tiles` returns one image per tile, each preceded by its label and normalized box. With `save_to`, the selected zoomed region is saved; when `tiles` is set, the selected whole region is saved. `save_original=true` instead saves the untouched cached JPEG. Saving uses the same path and overwrite rules as other image tools.
 
 ### `camera_preview`
 Inputs: `device_id`, `max_dimension` (160–1280, default 640), `jpeg_quality` (default 70), optional `crop_x`, `crop_y`, `crop_w`, `crop_h` (0..1, upright ROI cropped on the phone), `grid`, `crop_cell`, `view` (saved setup and crop), `save_to` (optional JPEG path), `overwrite` (default false).
