@@ -177,11 +177,11 @@ The MCP server exposes **15 tools** via `FastMCP`:
 | **Discovery** | `camera_list` | List connected Android agents, online/stale status, active camera, lenses, stream, battery/thermal | — |
 | **Discovery** | `camera_info` | Inspect per-camera capabilities (zoom/EV ranges, flash, manual focus), features, queue and pending commands | `device_id` |
 | **Discovery** | `camera_status` | Live phone state: idle/capturing/streaming, battery, temperature, thermal status, uptime | `device_id` |
-| **Analysis** | `camera_analyze` | Offline on-device ML Kit OCR, QR/barcodes, and exposure/focus hints (compact JSON + normalized crop boxes, no large JPEG by default) | `device_id`, `max_dimension`, `still`, `include_image`, `ocr`, `barcodes`, `stats`, `crop_x/y/w/h` |
-| **Capture** | `camera_capture` | Capture an upright JPEG still (`1600px` long edge default; `0` = full sensor) with presets and phone-side ROI crop | `device_id`, `camera_id`, `max_dimension`, `width`, `height`, `jpeg_quality`, `zoom_ratio`, `torch`, `flash_mode`, `focus_mode`, `exposure_compensation`, `preset`, `crop_x/y/w/h`, `focus_x/y` |
-| **Capture** | `camera_preview` | Fast low-resolution frame from the live feed (`640px` default) with optional ROI crop for framing checks | `device_id`, `max_dimension`, `jpeg_quality`, `crop_x/y/w/h` |
+| **Analysis** | `camera_analyze` | Offline on-device ML Kit OCR, QR/barcodes, and exposure/focus hints (compact JSON + normalized crop boxes, no large JPEG by default) | `device_id`, `max_dimension`, `still`, `include_image`, `ocr`, `barcodes`, `stats`, `crop_x/y/w/h`, `save_to`, `overwrite` |
+| **Capture** | `camera_capture` | Capture an upright JPEG still (`1600px` long edge default; `0` = full sensor) with presets and phone-side ROI crop | `device_id`, `camera_id`, `max_dimension`, `width`, `height`, `jpeg_quality`, `zoom_ratio`, `torch`, `flash_mode`, `focus_mode`, `exposure_compensation`, `preset`, `crop_x/y/w/h`, `focus_x/y`, `save_to`, `overwrite` |
+| **Capture** | `camera_preview` | Fast low-resolution frame from the live feed (`640px` default) with optional ROI crop for framing checks | `device_id`, `max_dimension`, `jpeg_quality`, `crop_x/y/w/h`, `save_to`, `overwrite` |
 | **Stream** | `camera_stream_start` | Start a temporary low-FPS stream with duration and idle auto-stop | `device_id`, `fps`, `max_dimension`, `jpeg_quality`, `duration_s`, `idle_timeout_s` |
-| **Stream** | `camera_stream_frame` | Newest stream frame; optionally wait for one newer than `after_sequence` | `device_id`, `after_sequence`, `wait_s` |
+| **Stream** | `camera_stream_frame` | Newest stream frame; optionally wait for one newer than `after_sequence` | `device_id`, `after_sequence`, `wait_s`, `save_to`, `overwrite` |
 | **Stream** | `camera_stream_stop` | Stop the stream (idempotent) | `device_id` |
 | **Controls** | `camera_set_zoom` | Set zoom ratio on the active camera (clamped to supported bounds, including ultra-wide `<1.0x`) | `device_id`, `zoom_ratio` |
 | **Controls** | `camera_set_torch` | Toggle continuous flashlight/torch on or off | `device_id`, `enabled` |
@@ -195,7 +195,7 @@ The MCP server exposes **15 tools** via `FastMCP`:
 | Command | Options | Description |
 | :--- | :--- | :--- |
 | `android-camera-mcp gateway` | `--host 0.0.0.0`, `--port 8765`, `--api-host 127.0.0.1`, `--api-port 8766`, `--min-capture-interval 1.5`, `--max-queue 4`, `--no-mdns`, `--log-file PATH`, `-v` | Run the persistent TCP device gateway and local control API |
-| `android-camera-mcp mcp` | `--api-host 127.0.0.1`, `--api-port 8766`, `--log-file PATH`, `-v` | Run the MCP `stdio` server (default subcommand when invoked as `android-camera-mcp` or `uvx android-camera-mcp`) |
+| `android-camera-mcp mcp` | `--api-host 127.0.0.1`, `--api-port 8766`, `--archive [DIR]`, `--log-file PATH`, `-v` | Run the MCP `stdio` server (default subcommand when invoked as `android-camera-mcp` or `uvx android-camera-mcp`) |
 | `android-camera-mcp --version` | `-V` / `--version` | Print installed package version |
 
 > Optional environment variables: `ANDROID_CAMERA_API_HOST` (default `127.0.0.1`) and `ANDROID_CAMERA_API_PORT` (default `8766`). When running from a source checkout, `python main.py ...` remains fully supported.

@@ -43,13 +43,14 @@ Inputs:
 - `preset` (`general|document|macro|low_light`): phone-side profile; explicit args win
 - `crop_x`, `crop_y`, `crop_w`, `crop_h` (0..1, upright): ROI cropped **on the phone** before upload; `max_dimension` then applies to that ROI
 - `focus_x`, `focus_y` (0..1, upright, same coords as `crop_*`): focus and meter on this point before the shot, then hold it (needs `focus_point`)
+- `save_to` (optional JPEG path), `overwrite` (default false)
 
 Recommended framing workflow: `camera_preview` → pick ROI → `camera_capture(crop_*=..., max_dimension=1600)` (optionally with `zoom_ratio`).
 
 Returns a text line with size, camera id and timing, plus the image.
 
 ### `camera_preview`
-Inputs: `device_id`, `max_dimension` (160–1280, default 640), `jpeg_quality` (default 70), optional `crop_x`, `crop_y`, `crop_w`, `crop_h` (0..1, upright ROI cropped on the phone).
+Inputs: `device_id`, `max_dimension` (160–1280, default 640), `jpeg_quality` (default 70), optional `crop_x`, `crop_y`, `crop_w`, `crop_h` (0..1, upright ROI cropped on the phone), `save_to` (optional JPEG path), `overwrite` (default false).
 
 Fast low-resolution frame. Sources, in order:
 1. the newest frame of an active stream if it is under 2 s old (no phone round trip),
@@ -65,7 +66,8 @@ On-device OCR + barcodes + exposure/focus stats (ML Kit, offline).
 
 Inputs: `device_id`, `max_dimension` (default 1280), `still` (default false =
 live frame), `include_image` (default false), `ocr` / `barcodes` / `stats`
-(default true), optional `crop_*`.
+(default true), optional `crop_*`, `save_to` (optional JPEG path),
+`overwrite` (default false).
 
 Returns text with:
 - concatenated OCR text and per-block boxes (`x,y,w,h` for `camera_capture` crop)
@@ -86,12 +88,32 @@ Inputs: `device_id`, `fps` (0.2–5, default 1), `max_dimension` (160–1280, de
 The stream stops by itself after `duration_s`, when no `camera_stream_frame` call arrived for `idle_timeout_s`, when the phone gets too hot (`THERMAL_LIMIT`), or when the phone disconnects.
 
 ### `camera_stream_frame`
-Inputs: `device_id`, `after_sequence` (optional), `wait_s` (default 5, max 30).
+Inputs: `device_id`, `after_sequence` (optional), `wait_s` (default 5, max 30), `save_to` (optional JPEG path), `overwrite` (default false).
 
 Returns the newest frame. With `after_sequence`, waits for a frame newer than that sequence (pass the `sequence` of the last frame you saw). Returns `REQUEST_TIMEOUT` if no newer frame arrived in `wait_s`, `STREAM_NOT_ACTIVE` (with the stop reason) if the stream ended.
 
 ### `camera_stream_stop`
 Input: `device_id`. Idempotent.
+
+## Saving images
+
+Set `save_to="docs/wiring/step3.jpg"` on `camera_capture`, `camera_preview`,
+`camera_stream_frame`, or `camera_analyze` to keep the JPEG from that call. The
+MCP server writes relative paths under its working directory (usually the
+agent's project), creates parent directories, and reports the saved path in the
+first text line. Only `.jpg` and `.jpeg` are accepted. Paths escaping the
+working directory are rejected unless they are inside a directory listed in
+`ANDROID_CAMERA_MCP_SAVE_DIRS` (separate multiple directories with your OS path
+separator). Existing files are preserved unless `overwrite=true`. A save error
+is reported in the text result; any image in the tool result is still returned. For
+`camera_analyze`, use `include_image=true` if the backend does not provide an
+image with its text result.
+
+For an automatic local archive, start the stdio server with `mcp --archive`
+(default `~/.android-camera-mcp/captures`) or `mcp --archive DIR`. You can also
+set `ANDROID_CAMERA_MCP_ARCHIVE=1` or `true` for the default directory, or set
+it to a directory path. A CLI value takes precedence. Each date directory
+contains the JPEGs and an `index.jsonl` with one metadata record per image.
 
 ## Camera controls
 

@@ -6,7 +6,7 @@ Two processes:
       Long-running daemon. Accepts the phone's TCP connection and serves a
       local control API on 127.0.0.1:8766.
 
-  android-camera-mcp mcp [--api-host 127.0.0.1] [--api-port 8766]
+  android-camera-mcp mcp [--api-host 127.0.0.1] [--api-port 8766] [--archive [DIR]]
       MCP server over stdio, started by the MCP client (Claude Desktop,
       Cursor, Kiro, Antigravity...). Forwards tool calls to the gateway daemon.
       "mcp" is the default when no subcommand is given.
@@ -25,6 +25,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .mcp_server.saving import DEFAULT_ARCHIVE_DIR, archive_from_env_or_arg
 
 
 def setup_logging(verbose: bool = False, log_file: str | None = None) -> None:
@@ -86,11 +87,14 @@ async def run_gateway(
         await gateway.stop()
 
 
-def run_mcp(api_host: str, api_port: int) -> None:
+def run_mcp(api_host: str, api_port: int, archive: str | None = None) -> None:
     from .mcp_server.gateway_client import GatewayClient
     from .mcp_server.tools import create_mcp_server
 
-    mcp = create_mcp_server(GatewayClient(host=api_host, port=api_port))
+    mcp = create_mcp_server(
+        GatewayClient(host=api_host, port=api_port),
+        archive=archive_from_env_or_arg(archive),
+    )
     asyncio.run(mcp.run_stdio_async())
 
 
@@ -130,6 +134,10 @@ def build_parser() -> argparse.ArgumentParser:
     mc = sub.add_parser("mcp", help="Run the MCP stdio server (default)")
     mc.add_argument("--api-host", default=default_api_host, help="Gateway API host")
     mc.add_argument("--api-port", type=int, default=default_api_port, help="Gateway API port")
+    mc.add_argument(
+        "--archive", nargs="?", const=str(DEFAULT_ARCHIVE_DIR), default=None,
+        metavar="DIR", help="Archive returned JPEGs (default: ~/.android-camera-mcp/captures)",
+    )
     mc.add_argument("--log-file", default=None, help="Also write logs to this file (rotated)")
     mc.add_argument("-v", "--verbose", action="store_true", help="Debug logging")
     return parser
@@ -157,6 +165,6 @@ def main(argv: list[str] | None = None) -> None:
                 )
             )
         else:
-            run_mcp(args.api_host, args.api_port)
+            run_mcp(args.api_host, args.api_port, args.archive)
     except KeyboardInterrupt:
         pass

@@ -20,12 +20,14 @@ import base64
 import json
 import logging
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ImageContent, TextContent
 
 from .gateway_client import GatewayUnavailable
+from .saving import CaptureArchive, resolve_save_path, save_jpeg
 
 logger = logging.getLogger("mcp_camera")
 
@@ -165,8 +167,50 @@ def _trace(tool: str, device_id: Optional[str], t0: float, result: Any = None, e
         logger.info("tool %s device=%s done in %d ms", tool, device_id, ms)
 
 
-def create_mcp_server(backend: Any) -> FastMCP:
+def create_mcp_server(
+    backend: Any, archive: CaptureArchive | None = None, save_root: Path | None = None
+) -> FastMCP:
     mcp = FastMCP("android-camera", instructions=INSTRUCTIONS)
+
+    def _persist_image(
+        result: Dict[str, Any], tool: str, device_id: str, params: Dict[str, Any],
+        returned_image: bool = True,
+    ) -> str:
+        image = result.get("image")
+        note = ""
+        save_to = params.get("save_to")
+        if save_to is not None:
+            if not image:
+                reason = (
+                    "no image (use include_image=true)"
+                    if tool == "camera_analyze" and not params.get("include_image")
+                    else "no image received"
+                )
+                note = f", save failed: {reason}"
+            else:
+                try:
+                    root = (save_root if save_root is not None else Path.cwd()).expanduser().resolve()
+                    path = resolve_save_path(save_to, root)
+                    save_jpeg(image, path, overwrite=params.get("overwrite", False))
+                    try:
+                        shown = path.relative_to(root)
+                    except ValueError:
+                        shown = path
+                    note = f", saved to {shown}"
+                except Exception as exc:
+                    note = f", save failed: {exc}"
+        if archive is not None and returned_image and image:
+            data = result.get("data") or {}
+            archive.add(
+                image, tool, device_id,
+                {
+                    "width": data.get("width"),
+                    "height": data.get("height"),
+                    "request_id": result.get("request_id"),
+                    "params": params,
+                },
+            )
+        return note
 
     async def _control(
         tool: str, device_id: str, action: str, params: Dict[str, Any], timeout: float = 10.0
@@ -204,7 +248,9 @@ def create_mcp_server(backend: Any) -> FastMCP:
             "another camera with camera_select_lens."
         )
 
-    async def _image_call(tool: str, device_id: str, label: str, coro: Any) -> list:
+    async def _image_call(
+        tool: str, device_id: str, label: str, coro: Any, params: Dict[str, Any]
+    ) -> list:
         t0 = time.monotonic()
         try:
             result = await coro
@@ -218,7 +264,11 @@ def create_mcp_server(backend: Any) -> FastMCP:
                     type="text", text=f"{label} failed: {_err_text(result)}{_timing_text(result)}"
                 )
             ]
-        return _image_contents(result, label)
+        contents = _image_contents(result, label)
+        note = _persist_image(result, tool, device_id, params)
+        if note:
+            contents[0] = TextContent(type="text", text=contents[0].text + note)
+        return contents
 
     # ---- Discovery ----
 
@@ -308,6 +358,8 @@ def create_mcp_server(backend: Any) -> FastMCP:
         crop_h: Optional[float] = None,
         focus_x: Optional[float] = None,
         focus_y: Optional[float] = None,
+        save_to: Optional[str] = None,
+        overwrite: bool = False,
     ) -> list:
         """Capture a JPEG still, optionally cropped on the phone, and return it.
 
@@ -331,7 +383,10 @@ def create_mcp_server(backend: Any) -> FastMCP:
         focus_x/focus_y: focus and meter on this point (0..1, same upright
         coords as crop_*) before the shot; the focus is then held there. Needs
         focus_point in the camera's controls.
+        save_to: write the JPEG to a project path. overwrite=true replaces an
+        existing file; otherwise saving reports a failure and returns the image.
         """
+        params = {key: value for key, value in locals().items() if value is not None}
         if focus_x is not None or focus_y is not None:
             if focus_x is None or focus_y is None:
                 return [TextContent(type="text", text="Capture failed: [INVALID_ARGUMENT] focus_x and focus_y must be set together")]
@@ -362,6 +417,7 @@ def create_mcp_server(backend: Any) -> FastMCP:
                 focus_x=focus_x,
                 focus_y=focus_y,
             ),
+            params,
         )
 
     @mcp.tool()
@@ -373,13 +429,17 @@ def create_mcp_server(backend: Any) -> FastMCP:
         crop_y: Optional[float] = None,
         crop_w: Optional[float] = None,
         crop_h: Optional[float] = None,
+        save_to: Optional[str] = None,
+        overwrite: bool = False,
     ) -> list:
         """Fast low-resolution frame (default 640 px long edge) to check framing
         before a full capture. Taken from the live camera feed without the
         still-capture sequence, so it is much faster than camera_capture.
         max_dimension: 160-1280.
         crop_*: optional normalized ROI cropped on the phone (same coords as
-        camera_capture) — useful to verify a region before a high-res crop."""
+        camera_capture) — useful to verify a region before a high-res crop.
+        save_to: write the JPEG to a project path; overwrite=true replaces it."""
+        params = {key: value for key, value in locals().items() if value is not None}
         return await _image_call(
             "camera_preview",
             device_id,
@@ -393,6 +453,7 @@ def create_mcp_server(backend: Any) -> FastMCP:
                 crop_w=crop_w,
                 crop_h=crop_h,
             ),
+            params,
         )
 
 
@@ -409,6 +470,8 @@ def create_mcp_server(backend: Any) -> FastMCP:
         crop_y: Optional[float] = None,
         crop_w: Optional[float] = None,
         crop_h: Optional[float] = None,
+        save_to: Optional[str] = None,
+        overwrite: bool = False,
     ) -> list:
         """On-device scene analysis: OCR, barcodes and exposure/focus hints.
 
@@ -419,7 +482,9 @@ def create_mcp_server(backend: Any) -> FastMCP:
         stats.exposure is dark|ok|bright; stats.focus is blurry|soft|sharp.
         still=true forces a full still instead of a live preview frame.
         include_image=true also returns the analyzed JPEG (larger payload).
+        save_to: save the analyzed JPEG when available; overwrite=true replaces it.
         """
+        params = {key: value for key, value in locals().items() if value is not None}
         t0 = time.monotonic()
         try:
             result = await backend.analyze(
@@ -454,6 +519,9 @@ def create_mcp_server(backend: Any) -> FastMCP:
             f"analyze_ms={data.get('analyze_ms')}{_timing_text(result)}",
             summary,
         ]
+        lines[0] += _persist_image(
+            result, "camera_analyze", device_id, params, returned_image=include_image
+        )
         blocks = data.get("text_blocks") or []
         if blocks:
             lines.append("Text blocks (use x,y,w,h as crop_*):")
@@ -543,18 +611,22 @@ def create_mcp_server(backend: Any) -> FastMCP:
 
     @mcp.tool()
     async def camera_stream_frame(
-        device_id: str, after_sequence: Optional[int] = None, wait_s: float = 5.0
+        device_id: str, after_sequence: Optional[int] = None, wait_s: float = 5.0,
+        save_to: Optional[str] = None, overwrite: bool = False,
     ) -> list:
         """Newest frame of the active stream.
 
         after_sequence: pass the sequence of the last frame you saw to wait
         (up to wait_s, max 30) for a newer one. Omit it to get the latest
-        frame immediately."""
+        frame immediately.
+        save_to: write the JPEG to a project path; overwrite=true replaces it."""
+        params = {key: value for key, value in locals().items() if value is not None}
         return await _image_call(
             "camera_stream_frame",
             device_id,
             "Frame",
             backend.stream_frame(device_id, after_sequence=after_sequence, wait_s=wait_s),
+            params,
         )
 
     @mcp.tool()
