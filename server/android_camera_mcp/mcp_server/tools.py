@@ -26,6 +26,8 @@ from typing import Any, Dict, List, Optional
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ImageContent, TextContent
 
+from android_camera_mcp.imaging import cell_to_crop, grid_caption, overlay_grid, parse_grid
+
 from .gateway_client import GatewayUnavailable
 from .saving import CaptureArchive, resolve_save_path, save_jpeg
 
@@ -72,6 +74,9 @@ Workflow:
    component, focus on it: camera_set_focus(x=..., y=...) (focus_point) or
    focus_x/focus_y on camera_capture. Return with mode="auto" /
    camera_set_focus("continuous").
+10. Capture/preview with grid="auto", read the cell labels and reported
+    grid=COLSxROWS, then camera_capture(crop_cell="C4", grid="<same COLSxROWS>",
+    max_dimension=1600). The phone crops before uploading the close-up.
 """
 
 
@@ -149,6 +154,40 @@ def _image_contents(result: Dict[str, Any], label: str) -> List[Any]:
     else:
         contents.append(TextContent(type="text", text="(No JPEG payload received)"))
     return contents
+
+
+def _grid_spec(grid: Optional[str]) -> Optional[str]:
+    """Normalize a requested overlay grid and reject invalid dimensions."""
+    if grid is None or grid is False:
+        return None
+    if grid is True:
+        return "auto"
+    if not isinstance(grid, str):
+        raise ValueError("grid must be 'auto', 'true', 'false', or COLSxROWS")
+    value = grid.strip().lower()
+    if value in ("", "false"):
+        return None
+    if value == "true":
+        value = "auto"
+    parse_grid(value)
+    return value
+
+
+def _cell_crop(
+    crop_cell: str,
+    grid: Optional[str],
+    crop_x: Optional[float], crop_y: Optional[float],
+    crop_w: Optional[float], crop_h: Optional[float],
+) -> tuple[tuple[float, float, float, float], str]:
+    """Resolve a cell against a full frame or an explicit base crop."""
+    base = (
+        (crop_x, crop_y, crop_w, crop_h)
+        if all(value is not None for value in (crop_x, crop_y, crop_w, crop_h))
+        else None
+    )
+    crop = cell_to_crop(crop_cell, *parse_grid(grid or "8x6"), base=base)
+    x, y, w, h = crop
+    return crop, f"crop_cell {crop_cell} -> crop {x:.3f},{y:.3f} {w:.3f}x{h:.3f}"
 
 
 def _trace(tool: str, device_id: Optional[str], t0: float, result: Any = None, error: Any = None) -> None:
@@ -249,7 +288,8 @@ def create_mcp_server(
         )
 
     async def _image_call(
-        tool: str, device_id: str, label: str, coro: Any, params: Dict[str, Any]
+        tool: str, device_id: str, label: str, coro: Any, params: Dict[str, Any],
+        grid: Optional[str] = None, crop_note: str = "",
     ) -> list:
         t0 = time.monotonic()
         try:
@@ -264,8 +304,32 @@ def create_mcp_server(
                     type="text", text=f"{label} failed: {_err_text(result)}{_timing_text(result)}"
                 )
             ]
-        contents = _image_contents(result, label)
         note = _persist_image(result, tool, device_id, params)
+        displayed = result
+        grid_note = ""
+        if grid is not None:
+            data = result.get("data") or {}
+            width, height = data.get("width"), data.get("height")
+            aspect = width / height if isinstance(width, (int, float)) and isinstance(
+                height, (int, float)
+            ) and width > 0 and height > 0 else None
+            cols, rows = parse_grid(grid, aspect)
+            if result.get("image"):
+                try:
+                    displayed = {**result, "image": overlay_grid(result["image"], cols, rows)}
+                except (OSError, ValueError) as e:
+                    logger.warning("tool %s device=%s grid overlay failed: %s", tool, device_id, e)
+                    return [TextContent(type="text", text=f"{label} failed: [IMAGE_ERROR] {e}")]
+            dimensions = f"{cols}x{rows}"
+            grid_note = (
+                f"; {grid_caption(cols, rows)} — pass crop_cell=\"C4\" or \"C4:E6\" "
+                f"with grid=\"{dimensions}\" to zoom in"
+            )
+        contents = _image_contents(displayed, label)
+        if crop_note:
+            contents[0] = TextContent(type="text", text=contents[0].text + f"; {crop_note}")
+        if grid_note:
+            contents[0] = TextContent(type="text", text=contents[0].text + grid_note)
         if note:
             contents[0] = TextContent(type="text", text=contents[0].text + note)
         return contents
@@ -360,6 +424,8 @@ def create_mcp_server(
         focus_y: Optional[float] = None,
         save_to: Optional[str] = None,
         overwrite: bool = False,
+        grid: Optional[str] = None,
+        crop_cell: Optional[str] = None,
     ) -> list:
         """Capture a JPEG still, optionally cropped on the phone, and return it.
 
@@ -385,8 +451,20 @@ def create_mcp_server(
         focus_point in the camera's controls.
         save_to: write the JPEG to a project path. overwrite=true replaces an
         existing file; otherwise saving reports a failure and returns the image.
+        grid labels the returned image; crop_cell selects a labelled region
+        for phone-side cropping (inside crop_* when all four are set).
         """
         params = {key: value for key, value in locals().items() if value is not None}
+        try:
+            grid_spec = _grid_spec(grid)
+            crop_note = ""
+            if crop_cell is not None:
+                (crop_x, crop_y, crop_w, crop_h), crop_note = _cell_crop(
+                    crop_cell, grid_spec, crop_x, crop_y, crop_w, crop_h
+                )
+                params.update(crop_x=crop_x, crop_y=crop_y, crop_w=crop_w, crop_h=crop_h)
+        except ValueError as e:
+            return [TextContent(type="text", text=f"Capture failed: [INVALID_ARGUMENT] {e}")]
         if focus_x is not None or focus_y is not None:
             if focus_x is None or focus_y is None:
                 return [TextContent(type="text", text="Capture failed: [INVALID_ARGUMENT] focus_x and focus_y must be set together")]
@@ -418,6 +496,8 @@ def create_mcp_server(
                 focus_y=focus_y,
             ),
             params,
+            grid=grid_spec,
+            crop_note=crop_note,
         )
 
     @mcp.tool()
@@ -431,6 +511,8 @@ def create_mcp_server(
         crop_h: Optional[float] = None,
         save_to: Optional[str] = None,
         overwrite: bool = False,
+        grid: Optional[str] = None,
+        crop_cell: Optional[str] = None,
     ) -> list:
         """Fast low-resolution frame (default 640 px long edge) to check framing
         before a full capture. Taken from the live camera feed without the
@@ -438,8 +520,19 @@ def create_mcp_server(
         max_dimension: 160-1280.
         crop_*: optional normalized ROI cropped on the phone (same coords as
         camera_capture) — useful to verify a region before a high-res crop.
+        grid labels the returned image; crop_cell selects a phone-side crop.
         save_to: write the JPEG to a project path; overwrite=true replaces it."""
         params = {key: value for key, value in locals().items() if value is not None}
+        try:
+            grid_spec = _grid_spec(grid)
+            crop_note = ""
+            if crop_cell is not None:
+                (crop_x, crop_y, crop_w, crop_h), crop_note = _cell_crop(
+                    crop_cell, grid_spec, crop_x, crop_y, crop_w, crop_h
+                )
+                params.update(crop_x=crop_x, crop_y=crop_y, crop_w=crop_w, crop_h=crop_h)
+        except ValueError as e:
+            return [TextContent(type="text", text=f"Preview failed: [INVALID_ARGUMENT] {e}")]
         return await _image_call(
             "camera_preview",
             device_id,
@@ -454,6 +547,8 @@ def create_mcp_server(
                 crop_h=crop_h,
             ),
             params,
+            grid=grid_spec,
+            crop_note=crop_note,
         )
 
 
@@ -472,6 +567,7 @@ def create_mcp_server(
         crop_h: Optional[float] = None,
         save_to: Optional[str] = None,
         overwrite: bool = False,
+        crop_cell: Optional[str] = None,
     ) -> list:
         """On-device scene analysis: OCR, barcodes and exposure/focus hints.
 
@@ -482,9 +578,19 @@ def create_mcp_server(
         stats.exposure is dark|ok|bright; stats.focus is blurry|soft|sharp.
         still=true forces a full still instead of a live preview frame.
         include_image=true also returns the analyzed JPEG (larger payload).
+        crop_cell selects a labelled cell in an 8x6 grid, inside crop_* when set.
         save_to: save the analyzed JPEG when available; overwrite=true replaces it.
         """
         params = {key: value for key, value in locals().items() if value is not None}
+        try:
+            crop_note = ""
+            if crop_cell is not None:
+                (crop_x, crop_y, crop_w, crop_h), crop_note = _cell_crop(
+                    crop_cell, None, crop_x, crop_y, crop_w, crop_h
+                )
+                params.update(crop_x=crop_x, crop_y=crop_y, crop_w=crop_w, crop_h=crop_h)
+        except ValueError as e:
+            return [TextContent(type="text", text=f"Analyze failed: [INVALID_ARGUMENT] {e}")]
         t0 = time.monotonic()
         try:
             result = await backend.analyze(
@@ -516,7 +622,8 @@ def create_mcp_server(
         lines = [
             f"Analyze {data.get('width')}x{data.get('height')} "
             f"source={data.get('source')} box_space={data.get('box_space')} "
-            f"analyze_ms={data.get('analyze_ms')}{_timing_text(result)}",
+            f"analyze_ms={data.get('analyze_ms')}{_timing_text(result)}"
+            f"{'; ' + crop_note if crop_note else ''}",
             summary,
         ]
         lines[0] += _persist_image(
@@ -613,20 +720,27 @@ def create_mcp_server(
     async def camera_stream_frame(
         device_id: str, after_sequence: Optional[int] = None, wait_s: float = 5.0,
         save_to: Optional[str] = None, overwrite: bool = False,
+        grid: Optional[str] = None,
     ) -> list:
         """Newest frame of the active stream.
 
         after_sequence: pass the sequence of the last frame you saw to wait
         (up to wait_s, max 30) for a newer one. Omit it to get the latest
         frame immediately.
+        grid labels the returned frame so a later capture can use crop_cell.
         save_to: write the JPEG to a project path; overwrite=true replaces it."""
         params = {key: value for key, value in locals().items() if value is not None}
+        try:
+            grid_spec = _grid_spec(grid)
+        except ValueError as e:
+            return [TextContent(type="text", text=f"Frame failed: [INVALID_ARGUMENT] {e}")]
         return await _image_call(
             "camera_stream_frame",
             device_id,
             "Frame",
             backend.stream_frame(device_id, after_sequence=after_sequence, wait_s=wait_s),
             params,
+            grid=grid_spec,
         )
 
     @mcp.tool()

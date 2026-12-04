@@ -42,6 +42,8 @@ Inputs:
 - `focus_mode` (`auto|continuous`), `exposure_compensation`
 - `preset` (`general|document|macro|low_light`): phone-side profile; explicit args win
 - `crop_x`, `crop_y`, `crop_w`, `crop_h` (0..1, upright): ROI cropped **on the phone** before upload; `max_dimension` then applies to that ROI
+- `grid` (`"auto"`, `"true"`, or `"COLSxROWS"`): label the returned image; `"false"` or `""` turns it off
+- `crop_cell` (for example `"C4"` or `"C4:E6"`): phone-side crop using the named grid cells
 - `focus_x`, `focus_y` (0..1, upright, same coords as `crop_*`): focus and meter on this point before the shot, then hold it (needs `focus_point`)
 - `save_to` (optional JPEG path), `overwrite` (default false)
 
@@ -50,7 +52,7 @@ Recommended framing workflow: `camera_preview` → pick ROI → `camera_capture(
 Returns a text line with size, camera id and timing, plus the image.
 
 ### `camera_preview`
-Inputs: `device_id`, `max_dimension` (160–1280, default 640), `jpeg_quality` (default 70), optional `crop_x`, `crop_y`, `crop_w`, `crop_h` (0..1, upright ROI cropped on the phone), `save_to` (optional JPEG path), `overwrite` (default false).
+Inputs: `device_id`, `max_dimension` (160–1280, default 640), `jpeg_quality` (default 70), optional `crop_x`, `crop_y`, `crop_w`, `crop_h` (0..1, upright ROI cropped on the phone), `grid`, `crop_cell`, `save_to` (optional JPEG path), `overwrite` (default false).
 
 Fast low-resolution frame. Sources, in order:
 1. the newest frame of an active stream if it is under 2 s old (no phone round trip),
@@ -59,6 +61,12 @@ Fast low-resolution frame. Sources, in order:
 
 The text line reports `source=stream|preview_frame|capture`.
 
+### Grid and `crop_cell`
+
+Call `camera_preview(grid="auto")` or `camera_capture(grid="auto")`, read the labels on the returned image, then use the exact `grid=COLSxROWS` value in its first text line, for example `camera_capture(crop_cell="C4", grid="8x6", max_dimension=1600)`. The grid is drawn only on the returned image; `save_to` and the archive keep the original JPEG.
+
+Columns run `A` through at most `Z` from left to right; rows start at `1` at the top. A cell such as `C4` selects one rectangle; `C4:E6` includes both corners and every cell between them. Corner order and letter case do not matter. Explicit grids allow 2–26 columns and 2–40 rows. `"auto"` uses 8 columns and picks rows from the returned image's aspect ratio; pass the reported dimensions for later `crop_cell` calls. Without `grid`, `crop_cell` uses `8x6`. When all four `crop_x/y/w/h` values are supplied, the selected cell is inside that base crop. The resulting ROI is cropped on the phone before upload.
+
 ## Analysis tools
 
 ### `camera_analyze`
@@ -66,7 +74,7 @@ On-device OCR + barcodes + exposure/focus stats (ML Kit, offline).
 
 Inputs: `device_id`, `max_dimension` (default 1280), `still` (default false =
 live frame), `include_image` (default false), `ocr` / `barcodes` / `stats`
-(default true), optional `crop_*`, `save_to` (optional JPEG path),
+(default true), optional `crop_*`, `crop_cell` (uses `8x6`), `save_to` (optional JPEG path),
 `overwrite` (default false).
 
 Returns text with:
@@ -88,7 +96,7 @@ Inputs: `device_id`, `fps` (0.2–5, default 1), `max_dimension` (160–1280, de
 The stream stops by itself after `duration_s`, when no `camera_stream_frame` call arrived for `idle_timeout_s`, when the phone gets too hot (`THERMAL_LIMIT`), or when the phone disconnects.
 
 ### `camera_stream_frame`
-Inputs: `device_id`, `after_sequence` (optional), `wait_s` (default 5, max 30), `save_to` (optional JPEG path), `overwrite` (default false).
+Inputs: `device_id`, `after_sequence` (optional), `wait_s` (default 5, max 30), `grid`, `save_to` (optional JPEG path), `overwrite` (default false).
 
 Returns the newest frame. With `after_sequence`, waits for a frame newer than that sequence (pass the `sequence` of the last frame you saw). Returns `REQUEST_TIMEOUT` if no newer frame arrived in `wait_s`, `STREAM_NOT_ACTIVE` (with the stop reason) if the stream ended.
 
