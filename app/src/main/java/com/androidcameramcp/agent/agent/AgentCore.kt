@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import com.androidcameramcp.agent.camera.CameraController
 import com.androidcameramcp.agent.camera.ExposureRequest
 import com.androidcameramcp.agent.vision.NormPoint
+import com.androidcameramcp.agent.vision.NormRect
 import com.androidcameramcp.agent.vision.SceneAnalyzer
 import com.androidcameramcp.agent.camera.CameraOpException
 import com.androidcameramcp.agent.history.ActionHistory
@@ -97,6 +98,10 @@ class AgentCore(
     private var logUploadJob: Job? = null
     private val sceneAnalyzer = SceneAnalyzer()
     private val bench = BenchOps(camera)
+
+    /** Extensions the gateway announced in its register ack (e.g. "blob" frames). */
+    @Volatile private var gatewayFeatures: Set<String> = emptySet()
+    private val gatewayBlob: Boolean get() = "blob" in gatewayFeatures
     /** Optional on-device models; created on first use. */
     private val ml by lazy { MlOps(context, camera) }
 
@@ -299,6 +304,9 @@ class AgentCore(
             "command" -> handleCommand(msg)
             "response" -> {
                 if (msg.optString("request_id") == "register" && msg.optBoolean("success")) {
+                    gatewayFeatures = msg.optJSONObject("data")?.optJSONArray("gateway_features")
+                        ?.let { arr -> (0 until arr.length()).map { arr.optString(it) }.toSet() }
+                        .orEmpty()
                     tcp?.markRegistered()
                     TraceLog.i(tag, "Registered as $deviceId")
                     startLogUploader()
@@ -721,40 +729,79 @@ class AgentCore(
     }
 
     /** Isolate the object at a point (segmentation model) and replace its background. */
+    /**
+     * Isolate one object (segmentation model) and remove or replace its
+     * background. Select it by point (x, y), box {x, y, w, h}, COCO label, or
+     * from_pointing (the person points at it, then takes the hand away).
+     * Coordinates are full-frame 0..1; crop_* captures only that region.
+     */
     private suspend fun doCutout(params: JSONObject, timing: Timing): Reply {
-        val point = parsePoint(params, "x", "y") ?: throw invalid("x and y (0..1) are required: the point on the object")
         val crop = parseCrop(params)
-        val background = params.optString("background", "white").lowercase()
-        if (background !in listOf("white", "black", "blur", "dim")) throw invalid("background must be white | black | blur | dim")
+        val fromPointing = params.optBoolean("from_pointing", false)
+        val label = params.optString("label", "").trim()
+        val boxObj = params.optJSONObject("box")
+        val background = params.optString("background", if (gatewayBlob) "transparent" else "white").lowercase()
+        if (background !in listOf("transparent", "white", "black", "blur", "dim")) {
+            throw invalid("background must be transparent | white | black | blur | dim")
+        }
         val tight = params.optBoolean("tight", true)
-        val maxDim = params.optInt("max_dimension", 1024).coerceIn(320, 2048)
-        val quality = params.optInt("quality", 90).coerceIn(1, 100)
+        val maxDim = params.optInt("max_dimension", 2048).let { if (it <= 0) 0 else it.coerceIn(320, 8192) }
+        val feather = params.optInt("feather_px", 1).coerceIn(0, 20)
+        val refine = params.optBoolean("refine", true)
+        val quality = params.optInt("quality", 92).coerceIn(1, 100)
         val still = params.optBoolean("still", true)
-        // The point is in full-frame coordinates; make it relative to the captured region.
-        val local = crop?.clamped()?.let { c ->
-            val lx = (point.x - c.x) / c.w
-            val ly = (point.y - c.y) / c.h
-            if (lx !in 0f..1f || ly !in 0f..1f) throw invalid("x/y must lie inside the crop region")
+
+        // Frame coordinates -> coordinates of the captured region.
+        fun toLocal(p: NormPoint): NormPoint = crop?.clamped()?.let { c ->
+            val lx = (p.x - c.x) / c.w
+            val ly = (p.y - c.y) / c.h
+            if (lx !in 0f..1f || ly !in 0f..1f) throw invalid("the selection must lie inside the crop region")
             NormPoint(lx, ly)
-        } ?: point
+        } ?: p
+
         val t0 = SystemClock.elapsedRealtime()
-        val bitmap = withCamera(timing) {
+        var pointedAt: NormPoint? = null
+        val selection: MlOps.CutSelection = when {
+            fromPointing -> {
+                val (meta, _) = withCamera(timing) {
+                    ml.waitHands("pointing", "", 600, (optDouble(params, "pointing_timeout_s", 20.0) * 1000).toLong(), false, 960, 80)
+                }
+                val pt = meta.optJSONObject("point")
+                    ?: throw CameraOpException("REQUEST_TIMEOUT", "No pointing finger seen; point at the object with the index finger and hold still")
+                pointedAt = NormPoint(pt.getDouble("x").toFloat(), pt.getDouble("y").toFloat())
+                // Let the hand leave so it is not part of the object.
+                withCamera(timing) { ml.waitHands("hands_clear", "", 400, 8_000, false, 640, 70) }
+                MlOps.CutSelection.Point(toLocal(pointedAt!!))
+            }
+            boxObj != null -> {
+                val b = parseRect(boxObj, "box")
+                val a = toLocal(NormPoint(b.x, b.y))
+                val z = toLocal(NormPoint(b.x + b.w, b.y + b.h))
+                MlOps.CutSelection.Box(NormRect(a.x, a.y, z.x - a.x, z.y - a.y))
+            }
+            label.isNotEmpty() -> MlOps.CutSelection.Label(label)
+            else -> MlOps.CutSelection.Point(
+                toLocal(parsePoint(params, "x", "y") ?: throw invalid("give x/y, box, label or from_pointing"))
+            )
+        }
+
+        val jpeg = withCamera(timing) {
             if (still) {
-                val r = camera.capture(95, maxDim, maxDim, crop = crop)
-                BitmapFactory.decodeByteArray(r.jpeg, 0, r.jpeg.size)
-                    ?: throw CameraOpException("CAPTURE_FAILED", "Could not decode still for cut-out")
+                camera.capture(95, null, null, crop = crop).jpeg
             } else {
-                camera.grabBitmap(maxDim, crop)
+                val bmp = camera.grabBitmap(if (maxDim > 0) maxDim else 1280, crop)
+                try {
+                    java.io.ByteArrayOutputStream().also { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, it) }.toByteArray()
+                } finally {
+                    bmp.recycle()
+                }
             }
         }
         timing.captureMs = SystemClock.elapsedRealtime() - t0 - timing.queueMs
         val t1 = SystemClock.elapsedRealtime()
-        val (meta, image) = try {
-            ml.cutout(bitmap, local, background, tight, quality)
-        } finally {
-            bitmap.recycle()
-        }
+        val (meta, image) = ml.cutout(jpeg, selection, background, tight, maxDim, feather, refine, gatewayBlob, quality)
         timing.encodeMs = SystemClock.elapsedRealtime() - t1
+        pointedAt?.let { meta.put("pointed_at", JSONObject().put("x", it.x.toDouble()).put("y", it.y.toDouble())) }
         crop?.clamped()?.let { c ->
             val b = meta.getJSONObject("object_box")
             meta.put(
@@ -779,7 +826,7 @@ class AgentCore(
     private suspend fun maybeBlurFaces(params: JSONObject, reply: Reply): Reply {
         val img = reply.image ?: return reply
         if (!ml.wantsBlur(params)) return reply
-        val (jpeg, count) = ml.blurFaces(img.jpeg, 90)
+        val (jpeg, count) = ml.blurFaces(img.jpeg, 90, png = img.mimeType == "image/png")
         val blurred = img.copy(jpeg = jpeg)
         reply.data.put("faces_blurred", count)
         reply.data.put("bytes", jpeg.size)
@@ -861,7 +908,8 @@ class AgentCore(
     }
 
     private fun imageMeta(r: CameraController.CaptureResult) = JSONObject().apply {
-        put("mime_type", "image/jpeg")
+        put("mime_type", r.mimeType)
+        if (r.mimeType != "image/jpeg") put("payload_type", r.mimeType)
         put("width", r.width)
         put("height", r.height)
         put("camera_id", r.cameraId ?: JSONObject.NULL)
@@ -990,7 +1038,11 @@ class AgentCore(
             val image = reply.image
             if (image != null) {
                 val t0 = SystemClock.elapsedRealtime()
-                client.sendJsonThenJpeg(responseJson(requestId, reply.data), image.jpeg)
+                if (image.mimeType == "image/jpeg") {
+                    client.sendJsonThenJpeg(responseJson(requestId, reply.data), image.jpeg)
+                } else {
+                    client.sendJsonThenBlob(responseJson(requestId, reply.data), image.jpeg)
+                }
                 TraceLog.d(tag, "Sent ${image.jpeg.size} bytes for [$requestId] in ${SystemClock.elapsedRealtime() - t0} ms")
             } else {
                 client.sendJson(responseJson(requestId, reply.data))

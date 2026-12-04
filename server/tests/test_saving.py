@@ -289,3 +289,18 @@ def test_analyze_without_backend_image_explains_include_image(tmp_path):
     )
     assert "save failed: no image (use include_image=true)" in contents[0].text.splitlines()[0]
     assert not (tmp_path / "out/analyzed.jpg").exists()
+
+
+def test_save_path_extension_follows_payload_type(tmp_path):
+    assert resolve_save_path("cut/coconut.png", tmp_path, "image/png").suffix == ".png"
+    assert resolve_save_path("clips/a.mp4", tmp_path, "video/mp4").suffix == ".mp4"
+    with pytest.raises(ValueError):
+        resolve_save_path("cut/coconut.jpg", tmp_path, "image/png")
+    with pytest.raises(ValueError):
+        resolve_save_path("clips/a.png", tmp_path, "video/mp4")
+
+
+def test_archive_uses_suffix(tmp_path):
+    archive = CaptureArchive(tmp_path)
+    path = archive.add(b"\x89PNG\r\n\x1a\nxx", "camera_cutout", "d", {"params": {}}, suffix=".png")
+    assert path is not None and path.suffix == ".png" and path.read_bytes().startswith(b"\x89PNG")

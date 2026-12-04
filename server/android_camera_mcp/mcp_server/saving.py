@@ -14,14 +14,25 @@ logger = logging.getLogger("mcp_camera")
 
 DEFAULT_ARCHIVE_DIR = Path("~/.android-camera-mcp/captures")
 
+# Allowed file extensions per payload type (first one is used by the archive).
+SUFFIXES = {
+    "image/jpeg": (".jpg", ".jpeg"),
+    "image/png": (".png",),
+    "video/mp4": (".mp4",),
+}
 
-def resolve_save_path(save_to: str, root: Path) -> Path:
-    """Resolve a JPEG path within root or an explicitly allowed directory."""
+
+def resolve_save_path(save_to: str, root: Path, mime_type: str = "image/jpeg") -> Path:
+    """Resolve a save path within root or an explicitly allowed directory.
+    The extension must match the payload type (.jpg/.jpeg, .png or .mp4)."""
     root = root.expanduser().resolve()
     requested = Path(save_to).expanduser()
     path = (requested if requested.is_absolute() else root / requested).resolve()
-    if path.suffix.lower() not in (".jpg", ".jpeg"):
-        raise ValueError("save_to must end in .jpg or .jpeg")
+    suffixes = SUFFIXES.get(mime_type, SUFFIXES["image/jpeg"])
+    if path.suffix.lower() not in suffixes:
+        if mime_type == "image/jpeg":
+            raise ValueError("save_to must end in .jpg or .jpeg")
+        raise ValueError(f"save_to must end in {' or '.join(suffixes)} for {mime_type}")
 
     allowed = [root]
     for directory in os.environ.get("ANDROID_CAMERA_MCP_SAVE_DIRS", "").split(os.pathsep):
@@ -62,17 +73,20 @@ class CaptureArchive:
     def __init__(self, root: Path):
         self.root = root.expanduser().resolve()
 
-    def add(self, data: bytes, tool: str, device_id: str | None, meta: dict) -> Path | None:
-        """Archive a frame; log and return None if storage fails."""
+    def add(
+        self, data: bytes, tool: str, device_id: str | None, meta: dict, suffix: str = ".jpg",
+    ) -> Path | None:
+        """Archive a frame (or clip); log and return None if storage fails."""
         try:
             now = datetime.now().astimezone()
             day = self.root / now.date().isoformat()
             safe_tool = re.sub(r"[^A-Za-z0-9_-]", "_", tool) or "capture"
             stem = f"{now:%H%M%S}_{now.microsecond // 1000:03d}_{safe_tool}"
+            ext = suffix
             number = 1
             while True:
                 suffix = "" if number == 1 else f"_{number}"
-                path = day / f"{stem}{suffix}.jpg"
+                path = day / f"{stem}{suffix}{ext}"
                 try:
                     save_jpeg(data, path)
                     break

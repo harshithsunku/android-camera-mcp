@@ -186,3 +186,44 @@ def test_analyze_detect_is_forwarded_and_formatted():
     old = ImageBackend(["preview_frame"])
     assert "UNSUPPORTED" in _call(old, "camera_analyze", {"device_id": "d", "detect": ["hands"]})
     assert old.analyzes == []
+
+
+def _png() -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGBA", (32, 24), (200, 120, 40, 128)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_cutout_selection_modes_and_png(tmp_path):
+    data = {"width": 32, "height": 24, "camera_id": "0", "mime_type": "image/png",
+            "object_box": {"x": 0.25, "y": 0.25, "w": 0.25, "h": 0.25}, "area_fraction": 0.05,
+            "background": "transparent", "source_width": 4032, "source_height": 3024, "segment_ms": 120, "refine_ms": 80}
+    b = FakeBackend(NEW_FEATURES, {"cutout": {"data": data, "image": _png()}})
+    mcp = create_mcp_server(b, save_root=tmp_path)
+    result = asyncio.run(mcp.call_tool("camera_cutout", {"device_id": "d", "box_cell": "B2:B2", "grid": "4x4", "save_to": "cut/part.png"}))
+    content = result[0] if isinstance(result, tuple) else result
+    assert b.commands[0][1]["box"] == {"x": 0.25, "y": 0.25, "w": 0.25, "h": 0.25}
+    images = [c for c in content if getattr(c, "type", "") == "image"]
+    assert images and images[0].mimeType == "image/png"
+    assert "PNG" in content[0].text and "saved to cut/part.png" in content[0].text and "from a 4032x3024 capture" in content[0].text
+    assert (tmp_path / "cut" / "part.png").read_bytes() == _png()
+
+    _call(b, "camera_cutout", {"device_id": "d", "label": "cup"})
+    assert b.commands[1][1]["label"] == "cup"
+    _call(b, "camera_cutout", {"device_id": "d", "from_pointing": True})
+    assert b.commands[2][1]["from_pointing"] is True and b.commands[2][2] >= 90
+    _call(b, "camera_cutout", {"device_id": "d", "x": 0.5, "y": 0.5, "max_dimension": 0})
+    assert b.commands[3][1]["max_dimension"] == 0 and "background" not in b.commands[3][1]
+    n = len(b.commands)
+    assert "exactly one" in _call(b, "camera_cutout", {"device_id": "d", "x": 0.5, "y": 0.5, "label": "cup"})
+    assert "INVALID_ARGUMENT" in _call(b, "camera_cutout", {"device_id": "d", "box": {"x": 0.9, "y": 0.9, "w": 0.5, "h": 0.5}})
+    assert "INVALID_ARGUMENT" in _call(b, "camera_cutout", {"device_id": "d", "x": 0.5, "y": 0.5, "background": "rainbow"})
+    assert len(b.commands) == n
+
+
+def test_png_saved_with_jpg_name_is_refused_but_image_returned(tmp_path):
+    data = {"width": 32, "height": 24, "camera_id": "0", "mime_type": "image/png", "object_box": {}}
+    b = FakeBackend(NEW_FEATURES, {"cutout": {"data": data, "image": _png()}})
+    text = _call(b, "camera_cutout", {"device_id": "d", "x": 0.5, "y": 0.5, "save_to": "part.jpg"}, tmp_path)
+    assert "save failed" in text and ".png" in text
+    assert not (tmp_path / "part.jpg").exists()

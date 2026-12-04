@@ -71,6 +71,17 @@ UNQUEUED_ACTIONS = {"get_status", "stream_stop"}
 
 JPEG_MAGIC = b"\xff\xd8"
 
+# What this gateway understands beyond protocol v1 basics; sent in the
+# register ack so phones only use newer frame kinds when supported.
+GATEWAY_FEATURES = ["blob"]
+
+# Payload types accepted in BLOB frames, with a cheap content check.
+BLOB_MAGIC = {
+    "image/jpeg": lambda b: b.startswith(JPEG_MAGIC),
+    "image/png": lambda b: b.startswith(b"\x89PNG\r\n\x1a\n"),
+    "video/mp4": lambda b: len(b) > 12 and b[4:8] == b"ftyp",
+}
+
 # Minimum phone-side budget for a capture: the phone's 20 s camera watchdog
 # plus encode and upload time. Queue wait is cut short to keep this reserve.
 CAPTURE_MIN_DEVICE_S = 25.0
@@ -207,6 +218,8 @@ class GatewayServer:
                         await self._on_control(conn, content)
                     elif kind == MessageKind.JPEG:
                         await self._on_jpeg(conn, content)
+                    elif kind == MessageKind.BLOB:
+                        await self._on_jpeg(conn, content, blob=True)
         except FramingError as e:
             logger.warning("Framing error from %s, closing: %s", conn, e)
         except (ConnectionError, OSError) as e:
@@ -381,7 +394,7 @@ class GatewayServer:
                     "type": "response",
                     "request_id": "register",
                     "success": True,
-                    "data": {"message": "registered"},
+                    "data": {"message": "registered", "gateway_features": GATEWAY_FEATURES},
                 }
             )
         except Exception as e:
@@ -409,6 +422,32 @@ class GatewayServer:
         # following JPEG frame is consumed and discarded.
         conn.awaiting_payload = awaiting
 
+    async def _on_blob(
+        self, conn: DeviceConnection, awaiting: AwaitingPayload, content: bytes, transfer_ms: int
+    ) -> None:
+        payload_type = str(awaiting.data.get("payload_type") or "")
+        magic = BLOB_MAGIC.get(payload_type)
+        ok = awaiting.kind != "stream" and magic is not None and magic(content)
+        if not ok:
+            error = {
+                "code": ErrorCodes.CAPTURE_FAILED,
+                "message": f"Device payload is not a valid {payload_type or 'typed'} blob",
+            }
+            done = await self.sessions.complete(
+                awaiting.request_id, success=False, error=error, connection=conn
+            )
+        else:
+            data = dict(awaiting.data)
+            data["gateway_transfer_ms"] = transfer_ms
+            data["mime_type"] = payload_type
+            done = await self.sessions.complete(
+                awaiting.request_id, success=True, data=data, image=content, connection=conn
+            )
+        if done is None:
+            logger.info("Late %s payload for %s discarded", payload_type, awaiting.request_id)
+        else:
+            logger.debug("%s %d bytes for %s in %d ms", payload_type, len(content), awaiting.request_id, transfer_ms)
+
     async def _handle_response(
         self, conn: DeviceConnection, msg: Dict[str, Any]
     ) -> None:
@@ -435,13 +474,19 @@ class GatewayServer:
         if done is None:
             logger.info("Stale response %s from %s discarded", request_id, conn)
 
-    async def _on_jpeg(self, conn: DeviceConnection, content: bytes) -> None:
+    async def _on_jpeg(self, conn: DeviceConnection, content: bytes, blob: bool = False) -> None:
+        """Payload frame for the pending response: a JPEG (kind 0x02) or a
+        typed blob (kind 0x03, type from the reply's payload_type)."""
         awaiting = conn.awaiting_payload
         conn.awaiting_payload = None
         if awaiting is None:
-            logger.debug("Unexpected JPEG (%d bytes) from %s discarded", len(content), conn)
+            logger.debug("Unexpected payload (%d bytes) from %s discarded", len(content), conn)
             return
         transfer_ms = _ms(time.monotonic() - awaiting.started_at)
+
+        if blob:
+            await self._on_blob(conn, awaiting, content, transfer_ms)
+            return
 
         if awaiting.kind == "stream":
             st = self._streams.get(conn.device_id or "")

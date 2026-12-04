@@ -37,7 +37,7 @@ from .gateway_client import GatewayUnavailable
 from .bench_tools import register_bench_tools
 from .ml_tools import register_ml_tools
 from .prompts import register_prompts
-from .saving import CaptureArchive, resolve_save_path, save_jpeg
+from .saving import SUFFIXES, CaptureArchive, resolve_save_path, save_jpeg
 from .views import ViewStore, normalize_name
 
 logger = logging.getLogger("mcp_camera")
@@ -153,11 +153,12 @@ def _image_contents(result: Dict[str, Any], label: str) -> List[Any]:
         extra += f", source={data['source']}"
     if data.get("sequence") is not None:
         extra += f", sequence={data['sequence']}, age={data.get('age_ms')} ms"
+    mime = data.get("mime_type") if data.get("mime_type") in ("image/png", "image/jpeg") else "image/jpeg"
     contents: List[Any] = [
         TextContent(
             type="text",
             text=(
-                f"{label} {data.get('width')}x{data.get('height')} JPEG, "
+                f"{label} {data.get('width')}x{data.get('height')} {'PNG' if mime == 'image/png' else 'JPEG'}, "
                 f"camera_id={data.get('camera_id')}, "
                 f"{len(image) if image else 0} bytes{extra}{_timing_text(result)}"
             ),
@@ -168,11 +169,11 @@ def _image_contents(result: Dict[str, Any], label: str) -> List[Any]:
             ImageContent(
                 type="image",
                 data=base64.b64encode(image).decode("ascii"),
-                mimeType="image/jpeg",
+                mimeType=mime,
             )
         )
     else:
-        contents.append(TextContent(type="text", text="(No JPEG payload received)"))
+        contents.append(TextContent(type="text", text="(No image payload received)"))
     return contents
 
 
@@ -335,7 +336,8 @@ def create_mcp_server(
             else:
                 try:
                     root = (save_root if save_root is not None else Path.cwd()).expanduser().resolve()
-                    path = resolve_save_path(save_to, root)
+                    mime = (result.get("data") or {}).get("mime_type") or "image/jpeg"
+                    path = resolve_save_path(save_to, root, mime)
                     save_jpeg(image, path, overwrite=params.get("overwrite", False))
                     try:
                         shown = path.relative_to(root)
@@ -354,6 +356,7 @@ def create_mcp_server(
                     "request_id": result.get("request_id"),
                     "params": params,
                 },
+                suffix=SUFFIXES.get(data.get("mime_type") or "image/jpeg", (".jpg",))[0],
             )
         return note
 

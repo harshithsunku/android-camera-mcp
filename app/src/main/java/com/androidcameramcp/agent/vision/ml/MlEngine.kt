@@ -110,20 +110,68 @@ class MlEngine(private val context: Context, val store: ModelStore) : AutoClosea
     }
 
     /** Segment the object at [point] (normalized coords of [bitmap]). */
-    suspend fun segmentAt(bitmap: Bitmap, point: NormPoint): SegMask = run(ModelCatalog.SEGMENTER) { task ->
-        val seg = task as InteractiveSegmenter
-        seg.setImage(BitmapImageBuilder(bitmap).build())
-        val stroke = Stroke.builder()
-            .setBrushMode(Stroke.BrushMode.POSITIVE)
-            .setPoints(listOf(NormalizedKeypoint.create(point.x, point.y)))
+    suspend fun segmentAt(bitmap: Bitmap, point: NormPoint): SegMask =
+        segmentStrokes(bitmap, listOf(positive(listOf(point))))
+
+    /**
+     * Segment the object inside [box] (normalized coords of [bitmap]): a lasso
+     * stroke around the box; if that finds nothing, positive points inside it.
+     * The result is clipped to the box (plus a small margin).
+     */
+    suspend fun segmentBox(bitmap: Bitmap, box: NormRect): SegMask {
+        val lasso = Stroke.builder()
+            .setBrushMode(Stroke.BrushMode.LASSO)
+            .setPoints(boxOutline(box).map { NormalizedKeypoint.create(it.x, it.y) })
             .setCompleted(true)
             .build()
-        val mask = seg.segment(listOf(stroke))
+        var mask = segmentStrokes(bitmap, listOf(lasso))
+        if (com.androidcameramcp.agent.vision.MaskOps.area(mask.values) < 0.001) {
+            val cx = box.x + box.w / 2
+            val cy = box.y + box.h / 2
+            val inner = listOf(
+                NormPoint(cx, cy),
+                NormPoint(box.x + box.w * 0.3f, cy), NormPoint(box.x + box.w * 0.7f, cy),
+                NormPoint(cx, box.y + box.h * 0.3f), NormPoint(cx, box.y + box.h * 0.7f),
+            )
+            mask = segmentStrokes(bitmap, listOf(positive(inner)))
+        }
+        val margin = 0.05f
+        com.androidcameramcp.agent.vision.MaskOps.clipTo(
+            mask.values, mask.width, mask.height,
+            NormRect(box.x - box.w * margin, box.y - box.h * margin, box.w * (1 + 2 * margin), box.h * (1 + 2 * margin)),
+        )
+        return mask
+    }
+
+    private suspend fun segmentStrokes(bitmap: Bitmap, strokes: List<Stroke>): SegMask = run(ModelCatalog.SEGMENTER) { task ->
+        val seg = task as InteractiveSegmenter
+        seg.setImage(BitmapImageBuilder(bitmap).build())
+        val mask = seg.segment(strokes)
         try {
             readMask(mask.width, mask.height, ByteBufferExtractor.extract(mask))
         } finally {
             mask.close()
         }
+    }
+
+    private fun positive(points: List<NormPoint>): Stroke = Stroke.builder()
+        .setBrushMode(Stroke.BrushMode.POSITIVE)
+        .setPoints(points.map { NormalizedKeypoint.create(it.x.coerceIn(0f, 1f), it.y.coerceIn(0f, 1f)) })
+        .setCompleted(true)
+        .build()
+
+    /** Closed polygon along the box border (corners and edge midpoints). */
+    private fun boxOutline(b: NormRect): List<NormPoint> {
+        val x0 = b.x.coerceIn(0f, 1f)
+        val y0 = b.y.coerceIn(0f, 1f)
+        val x1 = (b.x + b.w).coerceIn(0f, 1f)
+        val y1 = (b.y + b.h).coerceIn(0f, 1f)
+        val xm = (x0 + x1) / 2
+        val ym = (y0 + y1) / 2
+        return listOf(
+            NormPoint(x0, y0), NormPoint(xm, y0), NormPoint(x1, y0), NormPoint(x1, ym),
+            NormPoint(x1, y1), NormPoint(xm, y1), NormPoint(x0, y1), NormPoint(x0, ym), NormPoint(x0, y0),
+        )
     }
 
     /** Status for camera_ml / camera_info: tier, device and every model's state. */

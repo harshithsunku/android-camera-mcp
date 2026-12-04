@@ -97,3 +97,59 @@ def test_results_without_phone_times_are_left_alone():
             await gw.stop()
 
     asyncio.run(scenario())
+
+
+def test_register_ack_announces_blob_and_typed_payloads_arrive():
+    from android_camera_mcp.protocol.framing import FrameEncoder
+
+    async def scenario():
+        gw = await _start_gateway()
+        try:
+            dev = FakeDevice(gw.port)
+            dev.reader, dev.writer = await asyncio.open_connection("127.0.0.1", gw.port)
+            await dev.send({"type": "register", "device_id": dev.device_id, "capabilities": {}})
+            ack = await dev.recv()
+            assert "blob" in ack["data"]["gateway_features"]
+
+            png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+            task = asyncio.create_task(gw.send_command("android-test", "cutout", {"x": 0.5, "y": 0.5}, timeout=5))
+            cmd = await dev.recv()
+            await dev.send({"type": "response", "request_id": cmd["request_id"], "success": True,
+                            "data": {"width": 4, "height": 4, "payload_follows": True, "payload_type": "image/png"}})
+            dev.writer.write(FrameEncoder.encode_blob(png))
+            await dev.writer.drain()
+            result = await task
+            assert result["success"] and result["image"] == png
+            assert result["data"]["mime_type"] == "image/png"
+
+            mp4 = b"\x00\x00\x00\x18ftypisom" + b"\x00" * 64
+            task = asyncio.create_task(gw.send_command("android-test", "cutout", {"x": 0.5, "y": 0.5}, timeout=5))
+            cmd = await dev.recv()
+            await dev.send({"type": "response", "request_id": cmd["request_id"], "success": True,
+                            "data": {"payload_follows": True, "payload_type": "video/mp4"}})
+            dev.writer.write(FrameEncoder.encode_blob(mp4))
+            await dev.writer.drain()
+            result = await task
+            assert result["success"] and result["data"]["mime_type"] == "video/mp4"
+
+            # A payload that does not match its declared type fails the command, not the connection.
+            task = asyncio.create_task(gw.send_command("android-test", "cutout", {"x": 0.5, "y": 0.5}, timeout=5))
+            cmd = await dev.recv()
+            await dev.send({"type": "response", "request_id": cmd["request_id"], "success": True,
+                            "data": {"payload_follows": True, "payload_type": "image/png"}})
+            dev.writer.write(FrameEncoder.encode_blob(b"not a png"))
+            await dev.writer.drain()
+            result = await task
+            assert not result["success"] and result["error"]["code"] == "CAPTURE_FAILED"
+
+            # Classic JPEG path still works on the same connection.
+            task = asyncio.create_task(gw.capture("android-test", timeout=5))
+            await asyncio.sleep(1.6)  # capture cooldown after the failed command
+            cmd = await dev.recv()
+            await dev.reply_capture(cmd, b"\xff\xd8ok")
+            result = await task
+            assert result["success"] and result["image"] == b"\xff\xd8ok"
+        finally:
+            await gw.stop()
+
+    asyncio.run(scenario())

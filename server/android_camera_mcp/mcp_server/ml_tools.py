@@ -7,6 +7,7 @@ camera_cutout isolates one object from a cluttered bench.
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any, Callable, Dict, List, Optional
 
@@ -110,74 +111,118 @@ def register_ml_tools(
         x: Optional[float] = None,
         y: Optional[float] = None,
         cell: Optional[str] = None,
+        box: Optional[Dict[str, float]] = None,
+        box_cell: Optional[str] = None,
+        label: Optional[str] = None,
+        from_pointing: bool = False,
         grid: Optional[str] = None,
-        background: str = "white",
+        background: Optional[str] = None,
         tight: bool = True,
         crop_x: Optional[float] = None,
         crop_y: Optional[float] = None,
         crop_w: Optional[float] = None,
         crop_h: Optional[float] = None,
-        max_dimension: int = 1024,
+        max_dimension: int = 2048,
+        feather_px: int = 1,
+        refine: bool = True,
         still: bool = True,
         privacy_blur: Optional[bool] = None,
         save_to: Optional[str] = None,
         overwrite: bool = False,
     ) -> list:
-        """Cut one object out of a cluttered scene (on-device segmentation):
-        give a point ON the object — x/y (0..1, full upright frame) or a grid
-        cell (its centre; grid value as printed on a grid image, default
-        8x6) — and get that object with the background removed.
+        """Cut ONE object out of a cluttered scene and remove its background
+        (on-device segmentation + edge refinement at full resolution).
 
-        background: white (default) | black | blur | dim. tight=true crops to
-        the object plus a small margin. crop_* captures only that region at
-        higher detail (the point must lie inside it). Returns the object's
-        box (object_box_frame when cropped) and its area fraction.
-        Needs the 'segmenter' model: camera_ml(action="enable",
-        model="segmenter"). Good for "what is this module?", clean photos for
-        docs, or a part outline before measuring it.
+        Select the object (frame coords 0..1) with one of:
+          x/y — a point on the object; cell — centre of a grid cell;
+          box={"x","y","w","h"} or box_cell="C4:E6" — a box around it (best
+          for elongated parts); label — a detected object class (COCO, e.g.
+          "cup", "bottle", "cell phone"); from_pointing=true — the person
+          points at it with the index finger, then takes the hand away.
+        background: transparent (PNG, default when supported) | white | black
+          | blur | dim. tight=true crops to the object plus a margin.
+        max_dimension: long edge of the result (default 2048; 0 = native
+          sensor resolution of the object region). crop_* captures only that
+          region. feather_px softens the border; refine=false skips edge
+          refinement. save_to: use .png for transparent results.
+        Needs the 'segmenter' model (camera_ml(action="enable",
+        model="segmenter")). Thin wires and transparent objects segment
+        poorly — use a box or a plain crop for those.
         """
         missing = await missing_feature(device_id, "cutout")
         if missing:
             return [TextContent(type="text", text=f"Cut-out failed: {missing}")]
-        if cell:
-            try:
-                cols, rows = parse_grid(grid or "8x6")
+
+        def fail(msg: str) -> list:
+            return [TextContent(type="text", text=f"Cut-out failed: [INVALID_ARGUMENT] {msg}")]
+
+        params: Dict[str, Any] = {}
+        try:
+            cols, rows = parse_grid(grid or "8x6")
+            if cell:
                 cx, cy, cw, ch = cell_to_crop(cell, cols, rows)
-            except ValueError as e:
-                return [TextContent(type="text", text=f"Cut-out failed: [INVALID_ARGUMENT] {e}")]
-            x, y = cx + cw / 2, cy + ch / 2
-        if x is None or y is None or not (0 <= x <= 1 and 0 <= y <= 1):
-            return [TextContent(type="text", text="Cut-out failed: [INVALID_ARGUMENT] give x and y in 0..1, or cell")]
-        background = (background or "white").lower().strip()
-        if background not in ("white", "black", "blur", "dim"):
-            return [TextContent(type="text", text="Cut-out failed: [INVALID_ARGUMENT] background must be white | black | blur | dim")]
-        params: Dict[str, Any] = {
-            "x": float(x),
-            "y": float(y),
-            "background": background,
+                x, y = cx + cw / 2, cy + ch / 2
+            if box_cell:
+                bx, by, bw, bh = cell_to_crop(box_cell, cols, rows)
+                box = {"x": bx, "y": by, "w": bw, "h": bh}
+        except ValueError as e:
+            return fail(str(e))
+        chosen = [n for n, v in (("point", x is not None or y is not None), ("box", box), ("label", label), ("from_pointing", from_pointing)) if v]
+        if len(chosen) != 1:
+            return fail("choose exactly one of x/y (or cell), box (or box_cell), label, from_pointing")
+        if chosen[0] == "point":
+            if x is None or y is None or not (0 <= x <= 1 and 0 <= y <= 1):
+                return fail("x and y must both be in 0..1")
+            params.update({"x": float(x), "y": float(y)})
+        elif chosen[0] == "box":
+            try:
+                b = {k: float(box[k]) for k in ("x", "y", "w", "h")}  # type: ignore[index]
+            except (KeyError, TypeError, ValueError):
+                return fail('box must be {"x":..,"y":..,"w":..,"h":..} in 0..1')
+            if b["w"] <= 0 or b["h"] <= 0 or b["x"] < 0 or b["y"] < 0 or b["x"] + b["w"] > 1.0001 or b["y"] + b["h"] > 1.0001:
+                return fail("box must lie inside the image (0..1)")
+            params["box"] = b
+        elif chosen[0] == "label":
+            params["label"] = str(label)
+        else:
+            params["from_pointing"] = True
+        if background is not None:
+            background = background.lower().strip()
+            if background not in ("transparent", "white", "black", "blur", "dim"):
+                return fail("background must be transparent | white | black | blur | dim")
+            params["background"] = background
+        params.update({
             "tight": bool(tight),
-            "max_dimension": max(320, min(2048, int(max_dimension))),
+            "max_dimension": 0 if not max_dimension or max_dimension <= 0 else max(320, min(8192, int(max_dimension))),
+            "feather_px": max(0, min(20, int(feather_px))),
+            "refine": bool(refine),
             "still": bool(still),
-        }
+        })
         crops = (crop_x, crop_y, crop_w, crop_h)
         if any(v is not None for v in crops):
             if any(v is None for v in crops):
-                return [TextContent(type="text", text="Cut-out failed: [INVALID_ARGUMENT] crop_x/y/w/h must be set together")]
+                return fail("crop_x/y/w/h must be set together")
             params.update({"crop_x": crop_x, "crop_y": crop_y, "crop_w": crop_w, "crop_h": crop_h})
         if privacy_blur:
             params["privacy_blur"] = True
-        result = await _send("camera_cutout", device_id, "cutout", params, timeout=60.0)
+        timeout = 100.0 if from_pointing else 60.0
+        result = await _send("camera_cutout", device_id, "cutout", params, timeout=timeout)
         if not result.get("success"):
             return [TextContent(type="text", text=f"Cut-out failed: {err_text(result)}{timing_text(result)}")]
         contents = image_contents(result, "Cut-out")
         d = result.get("data") or {}
-        box = d.get("object_box_frame") or d.get("object_box") or {}
+        box_out = d.get("object_box_frame") or d.get("object_box") or {}
         note = persist(result, "camera_cutout", device_id, {"save_to": save_to, "overwrite": overwrite, **params})
+        sel = d.get("selection") or {}
         extra = (
-            f"object box {box.get('x')},{box.get('y')} {box.get('w')}x{box.get('h')} (frame coords), "
-            f"area {float(d.get('area_fraction') or 0) * 100:.1f}% of the captured image, "
-            f"segmentation {d.get('segment_ms')} ms"
+            f"object box {box_out.get('x')},{box_out.get('y')} {box_out.get('w')}x{box_out.get('h')} (frame coords), "
+            f"area {float(d.get('area_fraction') or 0) * 100:.1f}% of the captured image, background {d.get('background')}, "
+            f"from a {d.get('source_width')}x{d.get('source_height')} capture, "
+            f"segmentation {d.get('segment_ms')} ms, refinement {d.get('refine_ms')} ms"
+            + (f", selected {json.dumps(sel)}" if sel else "")
+            + (f", pointed at {d['pointed_at']}" if d.get("pointed_at") else "")
             + (f", faces blurred {d['faces_blurred']}" if d.get("faces_blurred") else "")
+            + (f"; note: {d['note']}" if d.get("note") else "")
         )
         contents[0] = TextContent(type="text", text=contents[0].text + note + "\n" + extra)
         return contents

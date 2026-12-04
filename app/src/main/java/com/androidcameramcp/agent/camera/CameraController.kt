@@ -274,6 +274,8 @@ class CameraController(
         val encodeMs: Long = 0,
         /** Applied crop in upright normalized coords, if any. */
         val crop: CropRect? = null,
+        /** image/jpeg (sent as a JPEG frame) or image/png / video/mp4 (sent as a blob frame). */
+        val mimeType: String = "image/jpeg",
     )
 
     /** Extra per-frame consumers (probe, wait, burst) that run next to a stream. */
