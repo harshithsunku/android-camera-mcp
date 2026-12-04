@@ -65,6 +65,9 @@ ALLOWED_ACTIONS = {
     "wait_change",
     "ml",
     "cutout",
+    "target_set",
+    "target_status",
+    "target_clear",
 }
 
 # Light, read-only or stop actions skip the per-device queue so they are

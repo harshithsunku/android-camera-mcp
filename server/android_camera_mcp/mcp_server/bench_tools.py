@@ -172,6 +172,7 @@ def register_bench_tools(
         crop_cell: Optional[str] = None,
         grid: Optional[str] = None,
         privacy_blur: Optional[bool] = None,
+        target: bool = False,
         save_to: Optional[str] = None,
         overwrite: bool = False,
     ) -> list:
@@ -205,6 +206,11 @@ def register_bench_tools(
             params.update({"crop_x": area["x"], "crop_y": area["y"], "crop_w": area["w"], "crop_h": area["h"]})
         if privacy_blur:
             params["privacy_blur"] = True
+        if target:
+            gate = await missing_feature(device_id, "target")
+            if gate:
+                return [TextContent(type="text", text=f"Burst failed: {gate}")]
+            params["target"] = True  # tiles follow the tracked target
         result = await _send("camera_burst", device_id, "burst", params, timeout=n / rate + _MARGIN_S)
         if not result.get("success"):
             return [TextContent(type="text", text=f"Burst failed: {err_text(result)}{timing_text(result)}")]
@@ -237,6 +243,7 @@ def register_bench_tools(
         max_dimension: int = 1280,
         gesture: str = "Thumb_Up",
         privacy_blur: Optional[bool] = None,
+        target: bool = False,
         save_to: Optional[str] = None,
         overwrite: bool = False,
     ) -> list:
@@ -303,6 +310,11 @@ def register_bench_tools(
             params["gesture"] = gesture
         if privacy_blur:
             params["privacy_blur"] = True
+        if target:
+            gate = await missing_feature(device_id, "target")
+            if gate:
+                return [TextContent(type="text", text=f"Wait failed: {gate}")]
+            params["target"] = True  # region = the tracked target
         result = await _send("camera_wait", device_id, "wait_change", params, timeout=timeout + _MARGIN_S)
         if not result.get("success"):
             return [TextContent(type="text", text=f"Wait failed: {err_text(result)}{timing_text(result)}")]

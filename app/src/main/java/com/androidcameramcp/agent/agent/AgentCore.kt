@@ -104,6 +104,8 @@ class AgentCore(
     private val gatewayBlob: Boolean get() = "blob" in gatewayFeatures
     /** Optional on-device models; created on first use. */
     private val ml by lazy { MlOps(context, camera) }
+    /** One tracked target ("keep seeing this object"). */
+    private val target by lazy { TargetSession(camera, { ml }, scope) }
 
     private val streamer = FrameStreamer(
         scope = scope,
@@ -156,6 +158,10 @@ class AgentCore(
         streamer.stop("agent stopped", notify = false)
         tcp?.disconnect()
         tcp = null
+        try {
+            target.stop()
+        } catch (_: Exception) {
+        }
         scope.cancel()
         try {
             ml.close()
@@ -227,6 +233,7 @@ class AgentCore(
                         add("burst")
                         add("wait_change")
                         add("wait_hands")
+                        add("target")
                     }
                 }
             ),
@@ -418,7 +425,56 @@ class AgentCore(
         }
     }
 
-    private suspend fun execute(action: String, params: JSONObject, timing: Timing): Reply = when (action) {
+    private suspend fun execute(action: String, params: JSONObject, timing: Timing): Reply {
+        if (params.optBoolean("target", false) && action in TARGET_ACTIONS) {
+            val (a, p) = applyTarget(action, params)
+            return dispatch(a, p, timing)
+        }
+        return dispatch(action, params, timing)
+    }
+
+    /**
+     * Rewrite a command so it works on the tracked target: crop to it
+     * (capture / preview / analyze / burst, following it during a burst),
+     * wait on its region, cut it out (capture isolate=true or cutout).
+     */
+    private fun applyTarget(action: String, params: JSONObject): Pair<String, JSONObject> {
+        if (!target.active) throw CameraOpException("TARGET_NONE", "No target selected; call target_set first")
+        val margin = optDouble(params, "target_margin", 0.15).toFloat().coerceIn(0f, 2f)
+        val crop = target.cropFor(margin)
+            ?: throw CameraOpException("TARGET_LOST", "The target is lost (occluded or moved fast); check target_status or select it again")
+        val box = target.cropFor(0f)!!
+        val p = JSONObject(params.toString())
+        listOf("crop", "crop_x", "crop_y", "crop_w", "crop_h", "target").forEach { p.remove(it) }
+        fun putCrop(r: NormRect) {
+            p.put("crop_x", r.x.toDouble()).put("crop_y", r.y.toDouble()).put("crop_w", r.w.toDouble()).put("crop_h", r.h.toDouble())
+        }
+        fun boxJson(r: NormRect) =
+            JSONObject().put("x", r.x.toDouble()).put("y", r.y.toDouble()).put("w", r.w.toDouble()).put("h", r.h.toDouble())
+        return when {
+            (action == "capture" && params.optBoolean("isolate", false)) || action == "cutout" -> {
+                p.put("box", boxJson(box))
+                listOf("x", "y", "label", "from_pointing").forEach { p.remove(it) }
+                putCrop(target.cropFor(maxOf(margin, 0.3f))!!)
+                "cutout" to p
+            }
+            action == "wait_change" -> {
+                p.put("x", crop.x.toDouble()).put("y", crop.y.toDouble()).put("w", crop.w.toDouble()).put("h", crop.h.toDouble())
+                action to p
+            }
+            action == "burst" -> {
+                putCrop(crop)
+                p.put("target_follow", true)
+                action to p
+            }
+            else -> {
+                putCrop(crop)
+                action to p
+            }
+        }
+    }
+
+    private suspend fun dispatch(action: String, params: JSONObject, timing: Timing): Reply = when (action) {
         "get_status" -> Reply(statusJson())
         "capture" -> doCapture(params, timing)
         "preview_frame" -> {
@@ -508,6 +564,12 @@ class AgentCore(
         "burst" -> doBurst(params, timing)
         "wait_change" -> doWaitChange(params, timing)
         "ml" -> Reply(ml.manage(params), source = "AI models").also { sendCapabilities() }
+        "target_set" -> doTargetSet(params, timing)
+        "target_status" -> doTargetStatus(params, timing)
+        "target_clear" -> {
+            target.stop()
+            Reply(JSONObject().put("cleared", true), source = "AI target")
+        }
         "cutout" -> doCutout(params, timing)
         else -> throw CameraOpException("UNKNOWN_ACTION", "Unknown action: $action")
     }
@@ -672,7 +734,13 @@ class AgentCore(
         val quality = params.optInt("quality", 80).coerceIn(1, 100)
         val crop = parseCrop(params)
         val t0 = SystemClock.elapsedRealtime()
-        val (meta, image) = withCamera(timing) { bench.burst(frames, fps, maxDim, quality, crop) }
+        val follow: (() -> CameraController.CropRect?)? = if (params.optBoolean("target_follow", false) && crop != null) {
+            val size = NormRect(crop.x, crop.y, crop.w, crop.h)
+            ({ target.centeredCrop(size)?.let { CameraController.CropRect(it.x, it.y, it.w, it.h) } })
+        } else {
+            null
+        }
+        val (meta, image) = withCamera(timing) { bench.burst(frames, fps, maxDim, quality, crop, follow) }
         timing.captureMs = SystemClock.elapsedRealtime() - t0 - timing.queueMs
         val data = imageMeta(image)
         for (key in meta.keys()) data.put(key, meta.get(key))
@@ -729,6 +797,68 @@ class AgentCore(
     }
 
     /** Isolate the object at a point (segmentation model) and replace its background. */
+    private suspend fun doTargetSet(params: JSONObject, timing: Timing): Reply {
+        val pick: TargetSession.Pick = when {
+            params.optBoolean("from_pointing", false) -> TargetSession.Pick.Pointing
+            params.optJSONObject("box") != null -> TargetSession.Pick.Box(parseRect(params.getJSONObject("box"), "box"))
+            params.optString("label", "").isNotBlank() -> TargetSession.Pick.Label(params.getString("label"))
+            else -> TargetSession.Pick.Point(parsePoint(params, "x", "y") ?: throw invalid("give box, x/y, label or from_pointing"))
+        }
+        val t0 = SystemClock.elapsedRealtime()
+        val (status, frame) = withCamera(timing) {
+            target.start(pick, params.optBoolean("follow_focus", true), params.optBoolean("resegment", true))
+        }
+        timing.captureMs = SystemClock.elapsedRealtime() - t0 - timing.queueMs
+        val image = try {
+            if (params.optBoolean("include_image", true)) annotate(frame, status.optJSONObject("box")) else null
+        } finally {
+            frame.recycle()
+        }
+        if (image == null) return Reply(status, source = "AI target")
+        val data = imageMeta(image)
+        for (k in status.keys()) data.put(k, status.get(k))
+        return Reply(data, image, "AI target")
+    }
+
+    private suspend fun doTargetStatus(params: JSONObject, timing: Timing): Reply {
+        val status = target.status()
+        if (!params.optBoolean("include_image", false) || !target.active) return Reply(status, source = "AI target")
+        val frame = withCamera(timing) { camera.grabBitmap(960) }
+        val image = try {
+            annotate(frame, status.optJSONObject("box"))
+        } finally {
+            frame.recycle()
+        }
+        val data = imageMeta(image)
+        for (k in status.keys()) data.put(k, status.get(k))
+        return Reply(data, image, "AI target")
+    }
+
+    /** JPEG of [frame] (max 960 px) with [box] (normalized) outlined. */
+    private suspend fun annotate(frame: android.graphics.Bitmap, box: JSONObject?): CameraController.CaptureResult =
+        kotlinx.coroutines.withContext(Dispatchers.Default) {
+            val s = minOf(1f, 960f / maxOf(frame.width, frame.height))
+            val scaled = android.graphics.Bitmap.createScaledBitmap(frame, maxOf(1, (frame.width * s).toInt()), maxOf(1, (frame.height * s).toInt()), true)
+            val out = scaled.copy(android.graphics.Bitmap.Config.ARGB_8888, true)
+            if (scaled !== frame) scaled.recycle()
+            if (box != null) {
+                val c = android.graphics.Canvas(out)
+                val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = android.graphics.Color.rgb(255, 40, 40)
+                    style = android.graphics.Paint.Style.STROKE
+                    strokeWidth = maxOf(3f, out.width / 200f)
+                }
+                c.drawRect(
+                    (box.optDouble("x") * out.width).toFloat(), (box.optDouble("y") * out.height).toFloat(),
+                    ((box.optDouble("x") + box.optDouble("w")) * out.width).toFloat(), ((box.optDouble("y") + box.optDouble("h")) * out.height).toFloat(),
+                    paint,
+                )
+            }
+            val baos = java.io.ByteArrayOutputStream()
+            out.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, baos)
+            CameraController.CaptureResult(baos.toByteArray(), out.width, out.height, camera.activeCameraId).also { out.recycle() }
+        }
+
     /**
      * Isolate one object (segmentation model) and remove or replace its
      * background. Select it by point (x, y), box {x, y, w, h}, COCO label, or
@@ -1249,6 +1379,7 @@ class AgentCore(
         private const val LOG_UPLOAD_BATCH = 200
         const val LOCAL_PREVIEW_MAX = 1600
         private val HAND_WAIT_MODES = setOf("hands_clear", "gesture", "pointing")
+        private val TARGET_ACTIONS = setOf("capture", "preview_frame", "analyze", "burst", "wait_change", "cutout")
     }
 }
 // placeholder - will use edit instead

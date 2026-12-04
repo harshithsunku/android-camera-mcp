@@ -187,6 +187,8 @@ class BenchOps(private val camera: CameraController) {
         sheetMaxDimension: Int,
         quality: Int,
         crop: CameraController.CropRect?,
+        /** Per-frame crop (e.g. following a tracked target); overrides [crop] when it returns non-null. */
+        cropProvider: (() -> CameraController.CropRect?)? = null,
     ): Pair<JSONObject, CameraController.CaptureResult> {
         requireLiveFrames()
         val intervalNs = (1e9 / fps).toLong()
@@ -211,7 +213,7 @@ class BenchOps(private val camera: CameraController) {
                 }
                 val l = layout ?: ContactSheetLayout.compute(frames, uprightAspect(img, crop), sheetMaxDimension)
                     .also { layout = it }
-                tiles += ts to camera.frameToBitmap(img, max(l.tileWidth, l.tileHeight), crop)
+                tiles += ts to camera.frameToBitmap(img, max(l.tileWidth, l.tileHeight), cropProvider?.invoke() ?: crop)
                 lastNs = ts
                 if (tiles.size >= frames) {
                     finished = true

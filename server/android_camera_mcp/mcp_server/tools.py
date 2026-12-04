@@ -37,6 +37,7 @@ from .gateway_client import GatewayUnavailable
 from .bench_tools import register_bench_tools
 from .ml_tools import register_ml_tools
 from .zoom_tools import register_zoom_tools
+from .target_tools import register_target_tools
 from .prompts import register_prompts
 from .saving import SUFFIXES, CaptureArchive, resolve_save_path, save_jpeg
 from .views import ViewStore, normalize_name
@@ -101,6 +102,11 @@ Workflow:
     camera_analyze(detect=["hands","faces","objects"]), camera_cutout (isolate
     one object), camera_wait(mode="hands_clear"|"gesture"|"pointing"), and
     privacy_blur=true to pixelate faces before an image leaves the phone.
+14. To focus on ONE object in a cluttered scene: camera_target_set(box=... or
+    a point/label/pointing) once; the phone keeps tracking it. Then use
+    target=true on camera_capture (isolate=true removes the background),
+    camera_preview, camera_analyze, camera_burst (follows it while it moves)
+    and camera_wait; camera_target_status reports where it is and how it moves.
 """
 
 
@@ -490,6 +496,21 @@ def create_mcp_server(
             "(update the Android app to a version with bench / on-device AI features)."
         )
 
+    async def _target_image_call(
+        tool: str, device_id: str, label: str, action: str, phone_params: Dict[str, Any],
+        params: Dict[str, Any], grid: Optional[str],
+    ) -> list:
+        """Run an image command on the tracked target (the phone crops to it)."""
+        missing = await _missing_feature(device_id, "target")
+        if missing:
+            return [TextContent(type="text", text=f"{label} failed: {missing}")]
+        try:
+            grid_spec = _grid_spec(grid)
+        except ValueError as e:
+            return [TextContent(type="text", text=f"{label} failed: [INVALID_ARGUMENT] {e}")]
+        coro = backend.send_command(device_id, action, params={"target": True, **phone_params}, timeout=60.0)
+        return await _image_call(tool, device_id, label, coro, params, grid=grid_spec)
+
     async def _image_call(
         tool: str, device_id: str, label: str, coro: Any, params: Dict[str, Any],
         grid: Optional[str] = None, crop_note: str = "",
@@ -775,6 +796,9 @@ def create_mcp_server(
         view: Optional[str] = None,
         privacy_blur: Optional[bool] = None,
         keep: bool = False,
+        target: bool = False,
+        isolate: bool = False,
+        target_margin: Optional[float] = None,
     ) -> list:
         """Capture a JPEG still, optionally cropped on the phone, and return it.
 
@@ -806,11 +830,26 @@ def create_mcp_server(
         inside that crop. A scene match score is reported for the full view.
         keep: cache the full-resolution JPEG at the gateway and return a small
         display copy with a capture_id. With save_to, save the full original.
+        target=true: full-resolution still cropped to the tracked target
+        (camera_target_set), plus target_margin (default 0.15 of its size);
+        isolate=true also removes the background (transparent PNG cut-out).
         """
         params = {key: value for key, value in locals().items() if value is not None}
         gate = await _missing_feature(device_id, "privacy_blur") if privacy_blur else None
         if gate:
             return [TextContent(type="text", text=f"Capture failed: {gate}")]
+        if target:
+            return await _target_image_call(
+                "camera_capture", device_id, "Capture (target)", "capture",
+                {
+                    "quality": max(1, min(100, int(jpeg_quality))),
+                    **({"max_dimension": int(max_dimension)} if max_dimension and max_dimension > 0 else {}),
+                    **({"isolate": True} if isolate else {}),
+                    **({"target_margin": float(target_margin)} if target_margin is not None else {}),
+                    **({"privacy_blur": True} if privacy_blur else {}),
+                },
+                params, grid,
+            )
         view_data = None
         if view is not None:
             view_data, error = _lookup_view(device_id, view)
@@ -919,6 +958,8 @@ def create_mcp_server(
         crop_cell: Optional[str] = None,
         view: Optional[str] = None,
         privacy_blur: Optional[bool] = None,
+        target: bool = False,
+        target_margin: Optional[float] = None,
     ) -> list:
         """Fast low-resolution frame (default 640 px long edge) to check framing
         before a full capture. Taken from the live camera feed without the
@@ -933,6 +974,17 @@ def create_mcp_server(
         gate = await _missing_feature(device_id, "privacy_blur") if privacy_blur else None
         if gate:
             return [TextContent(type="text", text=f"Preview failed: {gate}")]
+        if target:
+            return await _target_image_call(
+                "camera_preview", device_id, "Preview (target)", "preview_frame",
+                {
+                    "max_dimension": max(160, min(1280, int(max_dimension))),
+                    "quality": max(1, min(100, int(jpeg_quality))),
+                    **({"target_margin": float(target_margin)} if target_margin is not None else {}),
+                    **({"privacy_blur": True} if privacy_blur else {}),
+                },
+                params, grid,
+            )
         view_data = None
         if view is not None:
             view_data, error = _lookup_view(device_id, view)
@@ -992,6 +1044,7 @@ def create_mcp_server(
         view: Optional[str] = None,
         detect: Optional[List[str]] = None,
         privacy_blur: Optional[bool] = None,
+        target: bool = False,
     ) -> list:
         """On-device scene analysis: OCR, barcodes and exposure/focus hints.
 
@@ -1033,21 +1086,36 @@ def create_mcp_server(
                 return [TextContent(type="text", text=f"Analyze failed: view {view_data['name']} {apply_error}")]
         t0 = time.monotonic()
         try:
-            result = await backend.analyze(
-                device_id=device_id,
-                max_dimension=max_dimension,
-                still=still,
-                include_image=include_image,
-                ocr=ocr,
-                barcodes=barcodes,
-                stats=stats,
-                crop_x=crop_x,
-                crop_y=crop_y,
-                crop_w=crop_w,
-                crop_h=crop_h,
-                detect=list(detect) if detect else None,
-                privacy_blur=True if privacy_blur else None,
-            )
+            if target:
+                gate = await _missing_feature(device_id, "target")
+                if gate:
+                    return [TextContent(type="text", text=f"Analyze failed: {gate}")]
+                result = await backend.send_command(
+                    device_id, "analyze",
+                    params={
+                        "target": True, "max_dimension": max_dimension, "still": still,
+                        "include_image": include_image, "ocr": ocr, "barcodes": barcodes, "stats": stats,
+                        **({"detect": list(detect)} if detect else {}),
+                        **({"privacy_blur": True} if privacy_blur else {}),
+                    },
+                    timeout=45.0,
+                )
+            else:
+                result = await backend.analyze(
+                    device_id=device_id,
+                    max_dimension=max_dimension,
+                    still=still,
+                    include_image=include_image,
+                    ocr=ocr,
+                    barcodes=barcodes,
+                    stats=stats,
+                    crop_x=crop_x,
+                    crop_y=crop_y,
+                    crop_w=crop_w,
+                    crop_h=crop_h,
+                    detect=list(detect) if detect else None,
+                    privacy_blur=True if privacy_blur else None,
+                )
         except Exception as e:
             _trace("camera_analyze", device_id, t0, error=e)
             return [TextContent(type="text", text=f"Analyze failed: {_gateway_error(e)}")]
@@ -1413,5 +1481,6 @@ def create_mcp_server(
     register_bench_tools(mcp, backend, **helpers)
     register_ml_tools(mcp, backend, **helpers)
     register_zoom_tools(mcp, backend, **helpers)
+    register_target_tools(mcp, backend, **helpers)
     register_prompts(mcp)
     return mcp

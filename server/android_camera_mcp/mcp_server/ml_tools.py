@@ -115,6 +115,7 @@ def register_ml_tools(
         box_cell: Optional[str] = None,
         label: Optional[str] = None,
         from_pointing: bool = False,
+        target: bool = False,
         grid: Optional[str] = None,
         background: Optional[str] = None,
         tight: bool = True,
@@ -167,9 +168,9 @@ def register_ml_tools(
                 box = {"x": bx, "y": by, "w": bw, "h": bh}
         except ValueError as e:
             return fail(str(e))
-        chosen = [n for n, v in (("point", x is not None or y is not None), ("box", box), ("label", label), ("from_pointing", from_pointing)) if v]
+        chosen = [n for n, v in (("point", x is not None or y is not None), ("box", box), ("label", label), ("from_pointing", from_pointing), ("target", target)) if v]
         if len(chosen) != 1:
-            return fail("choose exactly one of x/y (or cell), box (or box_cell), label, from_pointing")
+            return fail("choose exactly one of x/y (or cell), box (or box_cell), label, from_pointing, target")
         if chosen[0] == "point":
             if x is None or y is None or not (0 <= x <= 1 and 0 <= y <= 1):
                 return fail("x and y must both be in 0..1")
@@ -184,6 +185,11 @@ def register_ml_tools(
             params["box"] = b
         elif chosen[0] == "label":
             params["label"] = str(label)
+        elif chosen[0] == "target":
+            gate = await missing_feature(device_id, "target")
+            if gate:
+                return [TextContent(type="text", text=f"Cut-out failed: {gate}")]
+            params["target"] = True
         else:
             params["from_pointing"] = True
         if background is not None:
