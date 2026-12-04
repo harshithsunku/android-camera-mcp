@@ -53,6 +53,7 @@ _CAPTURE_KEYS = {
     "crop_h",
     "focus_x",
     "focus_y",
+    "privacy_blur",
     "timeout",
 }
 
@@ -182,6 +183,8 @@ class ApiServer:
                     "crop_y",
                     "crop_w",
                     "crop_h",
+                    "detect",
+                    "privacy_blur",
                     "timeout",
                 )
                 if params.get(k) is not None
@@ -202,6 +205,8 @@ class ApiServer:
             for k in ("crop_x", "crop_y", "crop_w", "crop_h"):
                 if params.get(k) is not None:
                     preview_kwargs[k] = float(params[k])
+            if params.get("privacy_blur"):
+                preview_kwargs["privacy_blur"] = True
             return encode_result(
                 await gw.preview(str(params["device_id"]), **preview_kwargs)
             )

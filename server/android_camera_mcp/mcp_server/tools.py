@@ -34,6 +34,9 @@ from android_camera_mcp.imaging import (
 )
 
 from .gateway_client import GatewayUnavailable
+from .bench_tools import register_bench_tools
+from .ml_tools import register_ml_tools
+from .prompts import register_prompts
 from .saving import CaptureArchive, resolve_save_path, save_jpeg
 from .views import ViewStore, normalize_name
 
@@ -86,6 +89,14 @@ Workflow:
 11. Save a repeatable camera setup with camera_view_save(name="mcu_pins") after
     setting lens, zoom, focus and exposure. Later use camera_capture(view="mcu_pins");
     check its match score and re-aim or refresh the reference if the rig moved.
+12. Things that change over time — do not judge them from single photos:
+    camera_probe for LEDs (blink Hz, duty, colour, on/off; ~30 fps on the
+    phone, numbers only), camera_burst for motion (one contact sheet),
+    camera_wait to block until a region changes or the scene is still.
+13. Optional on-device AI (camera_ml; off by default, enable per model):
+    camera_analyze(detect=["hands","faces","objects"]), camera_cutout (isolate
+    one object), camera_wait(mode="hands_clear"|"gesture"|"pointing"), and
+    privacy_blur=true to pixelate faces before an image leaves the phone.
 """
 
 
@@ -455,6 +466,23 @@ def create_mcp_server(
             "another camera with camera_select_lens."
         )
 
+    async def _missing_feature(device_id: str, feature: str) -> Optional[str]:
+        """Error text when the phone app does not list ``feature`` in its
+        capabilities (older app), else None. Unknown devices pass."""
+        try:
+            info = await backend.get_device(device_id)
+        except Exception:
+            return None
+        if not info:
+            return None
+        features = (info.get("capabilities") or {}).get("features") or []
+        if feature in features:
+            return None
+        return (
+            f"[UNSUPPORTED_CONTROL] The phone app does not support '{feature}' "
+            "(update the Android app to a version with bench / on-device AI features)."
+        )
+
     async def _image_call(
         tool: str, device_id: str, label: str, coro: Any, params: Dict[str, Any],
         grid: Optional[str] = None, crop_note: str = "",
@@ -738,6 +766,7 @@ def create_mcp_server(
         grid: Optional[str] = None,
         crop_cell: Optional[str] = None,
         view: Optional[str] = None,
+        privacy_blur: Optional[bool] = None,
     ) -> list:
         """Capture a JPEG still, optionally cropped on the phone, and return it.
 
@@ -769,6 +798,9 @@ def create_mcp_server(
         inside that crop. A scene match score is reported for the full view.
         """
         params = {key: value for key, value in locals().items() if value is not None}
+        gate = await _missing_feature(device_id, "privacy_blur") if privacy_blur else None
+        if gate:
+            return [TextContent(type="text", text=f"Capture failed: {gate}")]
         view_data = None
         if view is not None:
             view_data, error = _lookup_view(device_id, view)
@@ -817,6 +849,7 @@ def create_mcp_server(
                 crop_h=crop_h,
                 focus_x=focus_x,
                 focus_y=focus_y,
+                privacy_blur=True if privacy_blur else None,
             ),
             params,
             grid=grid_spec,
@@ -839,6 +872,7 @@ def create_mcp_server(
         grid: Optional[str] = None,
         crop_cell: Optional[str] = None,
         view: Optional[str] = None,
+        privacy_blur: Optional[bool] = None,
     ) -> list:
         """Fast low-resolution frame (default 640 px long edge) to check framing
         before a full capture. Taken from the live camera feed without the
@@ -850,6 +884,9 @@ def create_mcp_server(
         view applies a saved setup and crop; a full-view frame gets a match score.
         save_to: write the JPEG to a project path; overwrite=true replaces it."""
         params = {key: value for key, value in locals().items() if value is not None}
+        gate = await _missing_feature(device_id, "privacy_blur") if privacy_blur else None
+        if gate:
+            return [TextContent(type="text", text=f"Preview failed: {gate}")]
         view_data = None
         if view is not None:
             view_data, error = _lookup_view(device_id, view)
@@ -880,6 +917,7 @@ def create_mcp_server(
                 crop_y=crop_y,
                 crop_w=crop_w,
                 crop_h=crop_h,
+                privacy_blur=True if privacy_blur else None,
             ),
             params,
             grid=grid_spec,
@@ -906,6 +944,8 @@ def create_mcp_server(
         overwrite: bool = False,
         crop_cell: Optional[str] = None,
         view: Optional[str] = None,
+        detect: Optional[List[str]] = None,
+        privacy_blur: Optional[bool] = None,
     ) -> list:
         """On-device scene analysis: OCR, barcodes and exposure/focus hints.
 
@@ -916,11 +956,18 @@ def create_mcp_server(
         stats.exposure is dark|ok|bright; stats.focus is blurry|soft|sharp.
         still=true forces a full still instead of a live preview frame.
         include_image=true also returns the analyzed JPEG (larger payload).
+        detect: optional on-device models — ["hands", "faces", "objects"]
+        (enable them with camera_ml first); results use the same 0..1 boxes.
+        privacy_blur=true pixelates faces in any returned image.
         crop_cell selects a labelled cell in an 8x6 grid, inside crop_* when set.
         view applies a saved setup and crop; matching requires an image result.
         save_to: save the analyzed JPEG when available; overwrite=true replaces it.
         """
         params = {key: value for key, value in locals().items() if value is not None}
+        gate = await _missing_feature(device_id, "privacy_blur") if privacy_blur else None
+        gate = gate or (await _missing_feature(device_id, "ml") if detect else None)
+        if gate:
+            return [TextContent(type="text", text=f"Analyze failed: {gate}")]
         view_data = None
         if view is not None:
             view_data, error = _lookup_view(device_id, view)
@@ -952,6 +999,8 @@ def create_mcp_server(
                 crop_y=crop_y,
                 crop_w=crop_w,
                 crop_h=crop_h,
+                detect=list(detect) if detect else None,
+                privacy_blur=True if privacy_blur else None,
             )
         except Exception as e:
             _trace("camera_analyze", device_id, t0, error=e)
@@ -1009,6 +1058,19 @@ def create_mcp_server(
             )
             for h in st.get("hints") or []:
                 lines.append(f"  hint: {h}")
+        for h in data.get("hands") or []:
+            if isinstance(h, dict):
+                tip = h.get("index_tip") or {}
+                lines.append(
+                    f"Hand {h.get('handedness')} gesture={h.get('gesture')} ({h.get('gesture_score')}) "
+                    f"pointing={h.get('pointing')} index_tip={tip.get('x')},{tip.get('y')} box={h.get('box')}"
+                )
+        for f in data.get("faces") or []:
+            if isinstance(f, dict):
+                lines.append(f"Face score={f.get('score')} box={f.get('box')}")
+        for o in data.get("objects") or []:
+            if isinstance(o, dict):
+                lines.append(f"Object {o.get('label')} score={o.get('score')} box={o.get('box')}")
         lines.append(
             "JSON: "
             + json.dumps(
@@ -1016,6 +1078,9 @@ def create_mcp_server(
                     "text": data.get("text"),
                     "text_blocks": blocks,
                     "barcodes": codes,
+                    "hands": data.get("hands"),
+                    "faces": data.get("faces"),
+                    "objects": data.get("objects"),
                     "stats": st,
                     "box_space": data.get("box_space"),
                     "crop": data.get("crop"),
@@ -1290,4 +1355,16 @@ def create_mcp_server(
             return f"Selected camera_id={data.get('camera_id', camera_id)}{_timing_text(result)}"
         return f"Failed: {_err_text(result)}"
 
+    helpers = dict(
+        image_contents=_image_contents,
+        persist=_persist_image,
+        err_text=_err_text,
+        timing_text=_timing_text,
+        gateway_error=_gateway_error,
+        trace=_trace,
+        missing_feature=_missing_feature,
+    )
+    register_bench_tools(mcp, backend, **helpers)
+    register_ml_tools(mcp, backend, **helpers)
+    register_prompts(mcp)
     return mcp

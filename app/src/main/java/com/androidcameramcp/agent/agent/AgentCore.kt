@@ -97,6 +97,8 @@ class AgentCore(
     private var logUploadJob: Job? = null
     private val sceneAnalyzer = SceneAnalyzer()
     private val bench = BenchOps(camera)
+    /** Optional on-device models; created on first use. */
+    private val ml by lazy { MlOps(context, camera) }
 
     private val streamer = FrameStreamer(
         scope = scope,
@@ -150,6 +152,10 @@ class AgentCore(
         tcp?.disconnect()
         tcp = null
         scope.cancel()
+        try {
+            ml.close()
+        } catch (_: Exception) {
+        }
     }
 
     /** The phone has a usable default network again. */
@@ -187,6 +193,11 @@ class AgentCore(
     }
 
     private fun capabilitiesJson(): JSONObject = camera.capabilities().apply {
+        try {
+            put("ml", ml.capabilitiesJson())
+        } catch (t: Throwable) {
+            TraceLog.w(tag, "ML capability probe failed", t)
+        }
         put(
             "features",
             JSONArray(
@@ -201,12 +212,16 @@ class AgentCore(
                     add("ocr")
                     add("barcode")
                     add("settings")
+                    add("ml")
+                    add("cutout")
+                    add("privacy_blur")
                     if (camera.previewFramesAvailable) {
                         add("preview_frame")
                         add("stream")
                         add("probe")
                         add("burst")
                         add("wait_change")
+                        add("wait_hands")
                     }
                 }
             ),
@@ -333,7 +348,7 @@ class AgentCore(
         var errorMessage: String? = null
         var completedReply: Reply? = null
         try {
-            val reply = withTimeout(budgetMs) { execute(action, params, timing) }
+            val reply = withTimeout(budgetMs) { maybeBlurFaces(params, execute(action, params, timing)) }
             completedReply = reply
             reply.data.put("timing_ms", timing.toJson())
             if (!sendReply(requestId, reply)) {
@@ -460,6 +475,14 @@ class AgentCore(
             )
         }
         "stream_start" -> {
+            if (ml.wantsBlur(JSONObject())) {
+                // Stream frames are encoded on the camera thread and are not blurred.
+                throw CameraOpException(
+                    "PRIVACY_BLUR",
+                    "Streaming is off while 'always blur faces' is on (stream frames are not blurred). " +
+                        "Use camera_preview / camera_burst, or turn the setting off.",
+                )
+            }
             val cfg = FrameStreamer.Config(
                 fps = params.optDouble("fps", 1.0).let { if (it.isNaN()) 1.0 else it }.coerceIn(0.2, 5.0),
                 maxDimension = params.optInt("max_dimension", 640).coerceIn(160, 1280),
@@ -476,6 +499,8 @@ class AgentCore(
         "probe" -> doProbe(params, timing)
         "burst" -> doBurst(params, timing)
         "wait_change" -> doWaitChange(params, timing)
+        "ml" -> Reply(ml.manage(params), source = "AI models").also { sendCapabilities() }
+        "cutout" -> doCutout(params, timing)
         else -> throw CameraOpException("UNKNOWN_ACTION", "Unknown action: $action")
     }
 
@@ -564,13 +589,19 @@ class AgentCore(
         timing.captureMs = captured.captureMs
 
         val t1 = SystemClock.elapsedRealtime()
+        val detect = params.optJSONArray("detect")?.let { arr -> (0 until arr.length()).map { arr.getString(it) } }.orEmpty()
         val bitmap = BitmapFactory.decodeByteArray(captured.jpeg, 0, captured.jpeg.size)
             ?: throw CameraOpException("CAPTURE_FAILED", "Could not decode frame for analysis")
         val analysis = try {
             sceneAnalyzer.analyze(
                 bitmap,
                 SceneAnalyzer.Options(ocr = ocr, barcodes = barcodes, stats = stats),
-            )
+            ).also { a ->
+                if (detect.isNotEmpty()) {
+                    val found = ml.detect(bitmap, detect)
+                    for (key in found.keys()) a.put(key, found.get(key))
+                }
+            }
         } finally {
             bitmap.recycle()
         }
@@ -643,7 +674,10 @@ class AgentCore(
     /** Wait until a region changes (mode=change) or stays still (mode=stable). */
     private suspend fun doWaitChange(params: JSONObject, timing: Timing): Reply {
         val mode = params.optString("mode", "change").lowercase()
-        if (mode != "change" && mode != "stable") throw invalid("mode must be change | stable")
+        if (mode in HAND_WAIT_MODES) return doWaitHands(mode, params, timing)
+        if (mode != "change" && mode != "stable") {
+            throw invalid("mode must be change | stable | hands_clear | gesture | pointing")
+        }
         val stable = mode == "stable"
         val roi = if (params.has("x") || params.has("y") || params.has("w") || params.has("h")) {
             parseRect(params, "region")
@@ -665,6 +699,91 @@ class AgentCore(
         val data = imageMeta(image)
         for (key in meta.keys()) data.put(key, meta.get(key))
         return Reply(data, image, "AI wait")
+    }
+
+    /** Wait on hands with the gesture model: hands_clear | gesture | pointing. */
+    private suspend fun doWaitHands(mode: String, params: JSONObject, timing: Timing): Reply {
+        val gesture = params.optString("gesture", "Thumb_Up")
+        val stableMs = (optDouble(params, "stable_s", if (mode == "pointing") 0.6 else 0.5).coerceIn(0.0, 30.0) * 1000).toLong()
+        val timeoutMs = (optDouble(params, "timeout_s", 20.0).coerceIn(1.0, 60.0) * 1000).toLong()
+        val includeImage = params.optBoolean("include_image", true)
+        val maxDim = params.optInt("max_dimension", 960).coerceIn(320, 1600)
+        val quality = params.optInt("quality", 80).coerceIn(1, 100)
+        val t0 = SystemClock.elapsedRealtime()
+        val (meta, image) = withCamera(timing) {
+            ml.waitHands(mode, gesture, stableMs, timeoutMs, includeImage, maxDim, quality)
+        }
+        timing.captureMs = SystemClock.elapsedRealtime() - t0 - timing.queueMs
+        if (image == null) return Reply(meta, source = "AI wait")
+        val data = imageMeta(image)
+        for (key in meta.keys()) data.put(key, meta.get(key))
+        return Reply(data, image, "AI wait")
+    }
+
+    /** Isolate the object at a point (segmentation model) and replace its background. */
+    private suspend fun doCutout(params: JSONObject, timing: Timing): Reply {
+        val point = parsePoint(params, "x", "y") ?: throw invalid("x and y (0..1) are required: the point on the object")
+        val crop = parseCrop(params)
+        val background = params.optString("background", "white").lowercase()
+        if (background !in listOf("white", "black", "blur", "dim")) throw invalid("background must be white | black | blur | dim")
+        val tight = params.optBoolean("tight", true)
+        val maxDim = params.optInt("max_dimension", 1024).coerceIn(320, 2048)
+        val quality = params.optInt("quality", 90).coerceIn(1, 100)
+        val still = params.optBoolean("still", true)
+        // The point is in full-frame coordinates; make it relative to the captured region.
+        val local = crop?.clamped()?.let { c ->
+            val lx = (point.x - c.x) / c.w
+            val ly = (point.y - c.y) / c.h
+            if (lx !in 0f..1f || ly !in 0f..1f) throw invalid("x/y must lie inside the crop region")
+            NormPoint(lx, ly)
+        } ?: point
+        val t0 = SystemClock.elapsedRealtime()
+        val bitmap = withCamera(timing) {
+            if (still) {
+                val r = camera.capture(95, maxDim, maxDim, crop = crop)
+                BitmapFactory.decodeByteArray(r.jpeg, 0, r.jpeg.size)
+                    ?: throw CameraOpException("CAPTURE_FAILED", "Could not decode still for cut-out")
+            } else {
+                camera.grabBitmap(maxDim, crop)
+            }
+        }
+        timing.captureMs = SystemClock.elapsedRealtime() - t0 - timing.queueMs
+        val t1 = SystemClock.elapsedRealtime()
+        val (meta, image) = try {
+            ml.cutout(bitmap, local, background, tight, quality)
+        } finally {
+            bitmap.recycle()
+        }
+        timing.encodeMs = SystemClock.elapsedRealtime() - t1
+        crop?.clamped()?.let { c ->
+            val b = meta.getJSONObject("object_box")
+            meta.put(
+                "object_box_frame",
+                JSONObject()
+                    .put("x", c.x + b.getDouble("x") * c.w)
+                    .put("y", c.y + b.getDouble("y") * c.h)
+                    .put("w", b.getDouble("w") * c.w)
+                    .put("h", b.getDouble("h") * c.h),
+            )
+        }
+        val data = imageMeta(image)
+        for (key in meta.keys()) data.put(key, meta.get(key))
+        return Reply(data, image, "AI cutout")
+    }
+
+    /**
+     * Pixelate faces in an outgoing image when the request asks for
+     * privacy_blur or "always blur faces" is on. Fails closed: if blurring
+     * was asked for and cannot run, the command fails instead of leaking.
+     */
+    private suspend fun maybeBlurFaces(params: JSONObject, reply: Reply): Reply {
+        val img = reply.image ?: return reply
+        if (!ml.wantsBlur(params)) return reply
+        val (jpeg, count) = ml.blurFaces(img.jpeg, 90)
+        val blurred = img.copy(jpeg = jpeg)
+        reply.data.put("faces_blurred", count)
+        reply.data.put("bytes", jpeg.size)
+        return Reply(reply.data, blurred, reply.source, historyImage = blurred)
     }
 
     /** A normalized upright rectangle {x, y, w, h}, each in 0..1. */
@@ -916,6 +1035,8 @@ class AgentCore(
         "probe" -> "AI probe"
         "burst" -> "AI burst"
         "wait_change" -> "AI wait"
+        "ml" -> "AI models"
+        "cutout" -> "AI cutout"
         "set_zoom" -> "Set zoom"
         "set_torch" -> "Set torch"
         "set_flash" -> "Set flash"
@@ -964,6 +1085,8 @@ class AgentCore(
             "probe" -> data.optString("summary", "").ifEmpty { null }
             "burst" -> "${data.optInt("frames")} frames"
             "wait_change" -> "${data.optString("reason")} after ${data.optLong("elapsed_ms")} ms"
+            "cutout" -> "cut-out ${data.optString("background")}, area ${data.optDouble("area_fraction")}"
+            "ml" -> "tier ${data.optString("tier")}"
             "set_zoom" -> "zoom ${"%.2f".format(data.optDouble("zoom_ratio", 1.0))}x"
             "set_torch" -> if (data.optBoolean("enabled", false)) "torch ON" else "torch OFF"
             "set_flash" -> "flash ${data.optString("mode", "off")}"
@@ -1073,6 +1196,7 @@ class AgentCore(
         private const val LOG_UPLOAD_INTERVAL_MS = 60_000L
         private const val LOG_UPLOAD_BATCH = 200
         const val LOCAL_PREVIEW_MAX = 1600
+        private val HAND_WAIT_MODES = setOf("hands_clear", "gesture", "pointing")
     }
 }
 // placeholder - will use edit instead

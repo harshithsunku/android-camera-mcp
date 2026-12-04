@@ -61,6 +61,8 @@ ALLOWED_ACTIONS = {
     "probe",
     "burst",
     "wait_change",
+    "ml",
+    "cutout",
 }
 
 # Light, read-only or stop actions skip the per-device queue so they are
@@ -697,6 +699,7 @@ class GatewayServer:
         crop_h: Optional[float] = None,
         focus_x: Optional[float] = None,
         focus_y: Optional[float] = None,
+        privacy_blur: Optional[bool] = None,
         timeout: float = 45.0,
     ) -> Dict[str, Any]:
         """Capture a still. width/height/max_dimension are an upper bound; the
@@ -766,6 +769,8 @@ class GatewayServer:
                 )
             params["focus_x"] = fx
             params["focus_y"] = fy
+        if privacy_blur:
+            params["privacy_blur"] = True
 
         return await self.send_command(
             device_id, "capture", params=params, timeout=timeout, was_capture=True
@@ -780,6 +785,7 @@ class GatewayServer:
         crop_y: Optional[float] = None,
         crop_w: Optional[float] = None,
         crop_h: Optional[float] = None,
+        privacy_blur: Optional[bool] = None,
         timeout: float = 15.0,
     ) -> Dict[str, Any]:
         """Fast low-resolution frame.
@@ -806,8 +812,9 @@ class GatewayServer:
                     )
                 crop_params[k] = float(v)
 
-        # Stream cache is full-frame; skip it when a crop is requested.
-        if not crop_params:
+        # Stream cache is full-frame and never blurred; skip it when a crop
+        # or face blur is requested.
+        if not crop_params and not privacy_blur:
             st = self._streams.get(device_id)
             if st is not None and st.latest is not None:
                 if time.monotonic() - st.latest.received_at <= PREVIEW_FROM_STREAM_MAX_AGE_S:
@@ -821,6 +828,8 @@ class GatewayServer:
         features = (dev.capabilities.get("features") if dev else None) or []
         if "preview_frame" in features:
             params = {"max_dimension": max_dimension, "quality": quality, **crop_params}
+            if privacy_blur:
+                params["privacy_blur"] = True
             result = await self.send_command(
                 device_id,
                 "preview_frame",
@@ -845,6 +854,7 @@ class GatewayServer:
             crop_y=crop_y,
             crop_w=crop_w,
             crop_h=crop_h,
+            privacy_blur=privacy_blur,
             timeout=timeout + 10,
         )
         if result.get("success") and isinstance(result.get("data"), dict):
@@ -866,6 +876,8 @@ class GatewayServer:
         crop_y: Optional[float] = None,
         crop_w: Optional[float] = None,
         crop_h: Optional[float] = None,
+        detect: Optional[List[str]] = None,
+        privacy_blur: Optional[bool] = None,
         timeout: float = 30.0,
     ) -> Dict[str, Any]:
         """Run on-device OCR / barcode / image-stats analysis on the phone.
@@ -897,6 +909,10 @@ class GatewayServer:
                         "crop_x, crop_y, crop_w, crop_h must all be set together",
                     )
                 params[k] = float(v)
+        if detect:
+            params["detect"] = [str(d) for d in detect]
+        if privacy_blur:
+            params["privacy_blur"] = True
         return await self.send_command(
             device_id, "analyze", params=params, timeout=timeout, was_capture=True
         )

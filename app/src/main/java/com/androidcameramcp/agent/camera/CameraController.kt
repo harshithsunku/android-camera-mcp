@@ -197,6 +197,9 @@ class CameraController(
     /** True when the active camera delivers live frames (preview_frame / stream). */
     val previewFramesAvailable: Boolean get() = imageAnalysis != null
 
+    /** True while manual ISO / shutter is applied (brightness then means light emitted, not scene exposure). */
+    val manualExposureActive: Boolean get() = sensorOptions.manualExposure
+
     /**
      * Camera2 request options this app sets on top of CameraX. They are kept
      * here and always applied together, so changing exposure does not drop a
@@ -1098,6 +1101,30 @@ class CameraController(
             return r.copy(captureMs = SystemClock.elapsedRealtime() - t0 - r.encodeMs)
         } finally {
             pendingGrab.compareAndSet(handler, null)
+        }
+    }
+
+    /** One live frame as an upright bitmap (caller recycles it). */
+    suspend fun grabBitmap(maxDimension: Int, crop: CropRect? = null, timeoutMs: Long = FRAME_TIMEOUT_MS): Bitmap {
+        if (imageAnalysis == null) {
+            throw CameraOpException(UNSUPPORTED_CONTROL, "Live frames are not available on camera $activeCameraId")
+        }
+        val deferred = CompletableDeferred<Bitmap>()
+        val handle = addFrameListener { img ->
+            if (!deferred.isCompleted) {
+                try {
+                    val bmp = frameToBitmap(img, maxDimension, crop)
+                    if (!deferred.complete(bmp)) bmp.recycle()
+                } catch (t: Throwable) {
+                    deferred.completeExceptionally(t)
+                }
+            }
+        }
+        try {
+            return withTimeoutOrNull(timeoutMs) { deferred.await() }
+                ?: throw CameraOpException(CAPTURE_FAILED, "No live frame within $timeoutMs ms")
+        } finally {
+            handle.close()
         }
     }
 

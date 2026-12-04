@@ -53,6 +53,8 @@ class BenchOps(private val camera: CameraController) {
 
     suspend fun probe(rois: List<ProbeRoi>, durationMs: Long, minContrast: Double, series: Boolean): JSONObject {
         requireLiveFrames()
+        // Under auto exposure any bright surface looks "lit"; only judge it with manual exposure.
+        val manual = camera.manualExposureActive
         val cap = (durationMs * 60 / 1000).toInt() + 16
         val t = LongArray(cap)
         val ys = Array(rois.size) { FloatArray(cap) }
@@ -116,17 +118,25 @@ class BenchOps(private val camera: CameraController) {
                 put("started_at_ms", wall0)
                 put("rotation", rotation)
                 put("camera_id", camera.activeCameraId ?: JSONObject.NULL)
-                put("rois", JSONArray(results.mapIndexed { k, r -> roiJson(rois[k], r, if (series) seriesJson(t, ys[k], n) else null) }))
-                put("summary", results.mapIndexed { k, r -> summary(rois[k].id, r) }.joinToString("; "))
+                put("exposure", if (manual) "manual" else "auto")
+                put("rois", JSONArray(results.mapIndexed { k, r -> roiJson(rois[k], r, manual, if (series) seriesJson(t, ys[k], n) else null) }))
+                put("summary", results.mapIndexed { k, r -> summary(rois[k].id, r, manual) }.joinToString("; "))
+                if (!manual) {
+                    put(
+                        "note",
+                        "lit is only judged under manual exposure (camera_set_exposure iso=100 " +
+                            "exposure_time_ms=1..10); with auto exposure any bright surface looks lit",
+                    )
+                }
             }
         }
     }
 
-    private fun roiJson(roi: ProbeRoi, r: SignalResult, series: JSONArray?) = JSONObject().apply {
+    private fun roiJson(roi: ProbeRoi, r: SignalResult, manual: Boolean, series: JSONArray?) = JSONObject().apply {
         put("id", roi.id)
         put("box", rectJson(roi.rect))
         put("state", r.state)
-        put("lit", r.lit ?: JSONObject.NULL)
+        put("lit", (if (manual) r.lit else null) ?: JSONObject.NULL)
         put("color", r.color ?: JSONObject.NULL)
         put(
             "brightness",
@@ -148,12 +158,12 @@ class BenchOps(private val camera: CameraController) {
         if (series != null) put("series", series)
     }
 
-    private fun summary(id: String, r: SignalResult): String = buildString {
+    private fun summary(id: String, r: SignalResult, manual: Boolean): String = buildString {
         append(id).append(": ").append(r.state)
         r.color?.let { append(' ').append(it) }
         r.frequencyHz?.let { append(String.format(java.util.Locale.US, " %.2f Hz", it)) }
         r.duty?.takeIf { r.state == "blinking" }?.let { append(String.format(java.util.Locale.US, " duty %.0f%%", it * 100)) }
-        if (r.state == "steady") r.lit?.let { append(if (it) " (lit)" else " (dark)") }
+        if (manual && r.state == "steady") r.lit?.let { append(if (it) " (lit)" else " (dark)") }
     }
 
     /** At most 120 [t_ms, luma] points, evenly picked. */

@@ -150,4 +150,10 @@
     <string name="notification_online">Online · %1$s</string>
     <string name="notification_connecting">Connecting to %1$s…</string>
     <string name="notification_reconnecting">Gateway %1$s unreachable, retrying…</string>
+    <string name="settings_ml_title">On-device AI</string>
+    <string name="settings_ml_blur_faces">Always blur faces before images leave the phone</string>
+    <string name="settings_ml_hint">Optional models, off by default. Turning one on downloads it (pinned by SHA-256) and measures GPU / NPU / CPU speed. Offline: adb push the model file into Android/data/&lt;app&gt;/files/models/. The AI agent can also manage them with camera_ml.</string>
+    <string name="settings_ml_device">Tier %1$s · %2$s · %3$.1f GB · %4$s</string>
+    <string name="settings_ml_model_state">%1$.1f MB · %2$s</string>
+    <string name="settings_ml_working">%1$s…</string>
 </resources>

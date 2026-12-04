@@ -171,6 +171,7 @@ def register_bench_tools(
         crop_h: Optional[float] = None,
         crop_cell: Optional[str] = None,
         grid: Optional[str] = None,
+        privacy_blur: Optional[bool] = None,
         save_to: Optional[str] = None,
         overwrite: bool = False,
     ) -> list:
@@ -202,6 +203,8 @@ def register_bench_tools(
         }
         if area:
             params.update({"crop_x": area["x"], "crop_y": area["y"], "crop_w": area["w"], "crop_h": area["h"]})
+        if privacy_blur:
+            params["privacy_blur"] = True
         result = await _send("camera_burst", device_id, "burst", params, timeout=n / rate + _MARGIN_S)
         if not result.get("success"):
             return [TextContent(type="text", text=f"Burst failed: {err_text(result)}{timing_text(result)}")]
@@ -232,6 +235,8 @@ def register_bench_tools(
         timeout_s: float = 20.0,
         include_image: bool = True,
         max_dimension: int = 1280,
+        gesture: str = "Thumb_Up",
+        privacy_blur: Optional[bool] = None,
         save_to: Optional[str] = None,
         overwrite: bool = False,
     ) -> list:
@@ -255,13 +260,29 @@ def register_bench_tools(
         action in the background with a short delay (e.g. a background shell
         `sleep 2 && make flash`) or as a parallel tool call, then call this.
         Other camera calls for this phone queue until the wait ends.
+
+        With the 'gestures' model enabled (camera_ml), three more modes use
+        hand tracking instead of pixels:
+        - "hands_clear": until no hand is in view for stable_s (default 0.5)
+          — capture the board without the person's hands in the way.
+        - "gesture": until a hand shows `gesture` (Thumb_Up, Open_Palm,
+          Pointing_Up, Victory, Closed_Fist, Thumb_Down, ILoveYou) — e.g.
+          ask the person to give a thumbs-up when they have finished wiring.
+        - "pointing": until a pointing index finger is held still; returns
+          `point` (0..1) of the fingertip and marks it on the image — the
+          person shows you which part they mean.
         """
         missing = await missing_feature(device_id, "wait_change")
         if missing:
             return [TextContent(type="text", text=f"Wait failed: {missing}")]
         mode = (mode or "change").lower().strip()
-        if mode not in ("change", "stable"):
-            return [TextContent(type="text", text="Wait failed: [INVALID_ARGUMENT] mode must be change | stable")]
+        hand_modes = ("hands_clear", "gesture", "pointing")
+        if mode not in ("change", "stable") + hand_modes:
+            return [TextContent(type="text", text="Wait failed: [INVALID_ARGUMENT] mode must be change | stable | hands_clear | gesture | pointing")]
+        if mode in hand_modes:
+            missing = await missing_feature(device_id, "wait_hands")
+            if missing:
+                return [TextContent(type="text", text=f"Wait failed: {missing}")]
         try:
             area = _area(x, y, w, h, crop_cell, grid)
         except ValueError as e:
@@ -278,11 +299,34 @@ def register_bench_tools(
             params["threshold"] = max(0.001, min(1.0, float(threshold)))
         if area:
             params.update(area)
+        if mode == "gesture":
+            params["gesture"] = gesture
+        if privacy_blur:
+            params["privacy_blur"] = True
         result = await _send("camera_wait", device_id, "wait_change", params, timeout=timeout + _MARGIN_S)
         if not result.get("success"):
             return [TextContent(type="text", text=f"Wait failed: {err_text(result)}{timing_text(result)}")]
         d = result.get("data") or {}
         box = d.get("changed_box")
+        if mode in hand_modes:
+            hands = d.get("hands") or []
+            pt = d.get("point")
+            summary = (
+                f"Wait ({mode}): {d.get('reason')} after {d.get('elapsed_ms')} ms, {d.get('checks')} checks, "
+                f"{len(hands)} hand(s) in the last frame"
+                + (f", pointing at {pt.get('x')},{pt.get('y')}" if isinstance(pt, dict) else "")
+                + "".join(
+                    f"; {h.get('handedness')} hand gesture={h.get('gesture')} pointing={h.get('pointing')}"
+                    for h in hands if isinstance(h, dict)
+                )
+                + timing_text(result)
+            )
+            if not result.get("image"):
+                return [TextContent(type="text", text=summary)]
+            contents = image_contents(result, "Last frame")
+            note = persist(result, "camera_wait", device_id, {"save_to": save_to, "overwrite": overwrite, **params})
+            contents[0] = TextContent(type="text", text=summary + "\n" + contents[0].text + note)
+            return contents
         summary = (
             f"Wait ({mode}): {d.get('reason')} after {d.get('elapsed_ms')} ms, "
             f"changed {float(d.get('changed_fraction') or 0) * 100:.1f}% "
