@@ -96,6 +96,7 @@ class AgentCore(
     private var heartbeatJob: Job? = null
     private var logUploadJob: Job? = null
     private val sceneAnalyzer = SceneAnalyzer()
+    private val bench = BenchOps(camera)
 
     private val streamer = FrameStreamer(
         scope = scope,
@@ -203,6 +204,9 @@ class AgentCore(
                     if (camera.previewFramesAvailable) {
                         add("preview_frame")
                         add("stream")
+                        add("probe")
+                        add("burst")
+                        add("wait_change")
                     }
                 }
             ),
@@ -469,6 +473,9 @@ class AgentCore(
             Reply(JSONObject().put("stopped", was))
         }
         "analyze" -> doAnalyze(params, timing)
+        "probe" -> doProbe(params, timing)
+        "burst" -> doBurst(params, timing)
+        "wait_change" -> doWaitChange(params, timing)
         else -> throw CameraOpException("UNKNOWN_ACTION", "Unknown action: $action")
     }
 
@@ -600,6 +607,82 @@ class AgentCore(
         }
     }
 
+    /** Brightness / colour / blink rate of up to 8 regions over a few seconds. */
+    private suspend fun doProbe(params: JSONObject, timing: Timing): Reply {
+        val arr = params.optJSONArray("rois") ?: throw invalid("rois is required: [{id, x, y, w, h}, ...]")
+        if (arr.length() !in 1..BenchOps.MAX_ROIS) throw invalid("rois must have 1..${BenchOps.MAX_ROIS} entries")
+        val rois = (0 until arr.length()).map { i ->
+            val o = arr.optJSONObject(i) ?: throw invalid("rois[$i] must be an object")
+            BenchOps.ProbeRoi(o.optString("id", "roi${i + 1}").ifBlank { "roi${i + 1}" }, parseRect(o, "rois[$i]"))
+        }
+        val durationMs = (optDouble(params, "duration_s", 5.0).coerceIn(0.5, 30.0) * 1000).toLong()
+        val minContrast = optDouble(params, "min_contrast", com.androidcameramcp.agent.vision.SignalAnalyzer.DEFAULT_MIN_CONTRAST)
+            .coerceIn(2.0, 200.0)
+        val series = params.optBoolean("series", false)
+        val t0 = SystemClock.elapsedRealtime()
+        val data = withCamera(timing) { bench.probe(rois, durationMs, minContrast, series) }
+        timing.captureMs = SystemClock.elapsedRealtime() - t0 - timing.queueMs
+        return Reply(data, source = "AI probe")
+    }
+
+    /** Several live frames tiled into one contact-sheet JPEG. */
+    private suspend fun doBurst(params: JSONObject, timing: Timing): Reply {
+        val frames = params.optInt("frames", 8).coerceIn(2, 24)
+        val fps = optDouble(params, "fps", 5.0).coerceIn(0.5, 15.0)
+        val maxDim = params.optInt("max_dimension", 1600).coerceIn(320, 2048)
+        val quality = params.optInt("quality", 80).coerceIn(1, 100)
+        val crop = parseCrop(params)
+        val t0 = SystemClock.elapsedRealtime()
+        val (meta, image) = withCamera(timing) { bench.burst(frames, fps, maxDim, quality, crop) }
+        timing.captureMs = SystemClock.elapsedRealtime() - t0 - timing.queueMs
+        val data = imageMeta(image)
+        for (key in meta.keys()) data.put(key, meta.get(key))
+        return Reply(data, image, "AI burst")
+    }
+
+    /** Wait until a region changes (mode=change) or stays still (mode=stable). */
+    private suspend fun doWaitChange(params: JSONObject, timing: Timing): Reply {
+        val mode = params.optString("mode", "change").lowercase()
+        if (mode != "change" && mode != "stable") throw invalid("mode must be change | stable")
+        val stable = mode == "stable"
+        val roi = if (params.has("x") || params.has("y") || params.has("w") || params.has("h")) {
+            parseRect(params, "region")
+        } else {
+            com.androidcameramcp.agent.vision.NormRect.FULL
+        }
+        val threshold = optDouble(params, "threshold", if (stable) 0.01 else 0.02).coerceIn(0.001, 1.0)
+        val stableMs = (optDouble(params, "stable_s", 1.0).coerceIn(0.2, 30.0) * 1000).toLong()
+        val timeoutMs = (optDouble(params, "timeout_s", 20.0).coerceIn(1.0, 60.0) * 1000).toLong()
+        val includeImage = params.optBoolean("include_image", true)
+        val maxDim = params.optInt("max_dimension", 1280).coerceIn(320, 2048)
+        val quality = params.optInt("quality", 80).coerceIn(1, 100)
+        val t0 = SystemClock.elapsedRealtime()
+        val (meta, image) = withCamera(timing) {
+            bench.waitChange(stable, roi, threshold, stableMs, timeoutMs, includeImage, maxDim, quality)
+        }
+        timing.captureMs = SystemClock.elapsedRealtime() - t0 - timing.queueMs
+        if (image == null) return Reply(meta, source = "AI wait")
+        val data = imageMeta(image)
+        for (key in meta.keys()) data.put(key, meta.get(key))
+        return Reply(data, image, "AI wait")
+    }
+
+    /** A normalized upright rectangle {x, y, w, h}, each in 0..1. */
+    private fun parseRect(o: JSONObject, what: String): com.androidcameramcp.agent.vision.NormRect {
+        if (!o.has("x") || !o.has("y") || !o.has("w") || !o.has("h")) throw invalid("$what needs x, y, w, h (0..1)")
+        val x = o.getDouble("x")
+        val y = o.getDouble("y")
+        val w = o.getDouble("w")
+        val h = o.getDouble("h")
+        if (listOf(x, y, w, h).any { it.isNaN() } || x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > 1.0001 || y + h > 1.0001) {
+            throw invalid("$what must lie within the image: 0 <= x, y and x + w, y + h <= 1")
+        }
+        return com.androidcameramcp.agent.vision.NormRect(x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat())
+    }
+
+    private fun optDouble(params: JSONObject, key: String, default: Double): Double =
+        params.optDouble(key, default).let { if (it.isNaN()) default else it }
+
     /**
      * Named capture presets. Explicit request params override preset defaults.
      * Unknown preset names are ignored (treated as no preset).
@@ -665,6 +748,7 @@ class AgentCore(
         put("camera_id", r.cameraId ?: JSONObject.NULL)
         put("bytes", r.jpeg.size)
         put("payload_follows", true)
+        put("captured_at_ms", System.currentTimeMillis() - r.encodeMs)
         r.crop?.let { c ->
             put(
                 "crop",
@@ -829,6 +913,9 @@ class AgentCore(
         "capture" -> "AI capture"
         "preview_frame" -> "AI preview"
         "analyze" -> "AI analyze"
+        "probe" -> "AI probe"
+        "burst" -> "AI burst"
+        "wait_change" -> "AI wait"
         "set_zoom" -> "Set zoom"
         "set_torch" -> "Set torch"
         "set_flash" -> "Set flash"
@@ -874,6 +961,9 @@ class AgentCore(
                 parts.joinToString(" · ").ifEmpty { null }
             }
             "preview_frame" -> if (data.has("crop")) "ROI crop" else null
+            "probe" -> data.optString("summary", "").ifEmpty { null }
+            "burst" -> "${data.optInt("frames")} frames"
+            "wait_change" -> "${data.optString("reason")} after ${data.optLong("elapsed_ms")} ms"
             "set_zoom" -> "zoom ${"%.2f".format(data.optDouble("zoom_ratio", 1.0))}x"
             "set_torch" -> if (data.optBoolean("enabled", false)) "torch ON" else "torch OFF"
             "set_flash" -> "flash ${data.optString("mode", "off")}"

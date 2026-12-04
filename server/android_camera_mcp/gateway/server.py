@@ -58,6 +58,9 @@ ALLOWED_ACTIONS = {
     "select_camera",
     "stream_start",
     "stream_stop",
+    "probe",
+    "burst",
+    "wait_change",
 }
 
 # Light, read-only or stop actions skip the per-device queue so they are
@@ -262,6 +265,11 @@ class GatewayServer:
                 logger.debug("Heartbeat ack to %s failed: %s", conn, e)
             health = msg.get("health")
             state = msg.get("state")
+            phone_ms = msg.get("timestamp_ms")
+            if isinstance(phone_ms, (int, float)) and not isinstance(phone_ms, bool):
+                await self.registry.note_clock(
+                    conn.device_id, float(phone_ms), time.time() * 1000, connection=conn
+                )
             await self.registry.update_state(
                 conn.device_id,
                 connection=conn,
@@ -570,8 +578,28 @@ class GatewayServer:
             result = error_result(ErrorCodes.RATE_LIMITED, str(e))
 
         self._attach_timing(result, queue_ms, time.monotonic() - t0)
+        await self._attach_host_times(device_id, result)
         self._log_result(device_id, action, result)
         return result
+
+    async def _attach_host_times(self, device_id: str, result: Dict[str, Any]) -> None:
+        """Add host-clock ISO times next to phone wall-clock fields
+        (``captured_at_ms`` -> ``host_captured_at``, ``started_at_ms`` ->
+        ``host_started_at``) so frames line up with logs on this machine."""
+        data = result.get("data")
+        if not isinstance(data, dict):
+            return
+        keys = [k for k in ("captured_at_ms", "started_at_ms") if isinstance(data.get(k), (int, float))]
+        if not keys:
+            return
+        dev = await self.registry.get(device_id)
+        offset = dev.clock_offset_ms if dev else None
+        if offset is None:
+            return
+        data["clock_offset_ms"] = offset
+        for key in keys:
+            host_ms = float(data[key]) + offset
+            data["host_" + key[: -len("_ms")]] = _iso_local(host_ms)
 
     async def _send_now(
         self,
@@ -1010,3 +1038,10 @@ class GatewayServer:
                     device_id, "stream_stop", params={"stream_id": st.stream_id}, timeout=5.0
                 )
             )
+
+
+def _iso_local(epoch_ms: float) -> str:
+    """Local-time ISO 8601 with milliseconds and UTC offset."""
+    from datetime import datetime
+
+    return datetime.fromtimestamp(epoch_ms / 1000).astimezone().isoformat(timespec="milliseconds")

@@ -273,14 +273,25 @@ class CameraController(
         val crop: CropRect? = null,
     )
 
+    /** Extra per-frame consumers (probe, wait, burst) that run next to a stream. */
+    private val frameListeners = java.util.concurrent.CopyOnWriteArrayList<(ImageProxy) -> Unit>()
+
     private val analyzer = ImageAnalysis.Analyzer { image ->
         try {
-            pendingGrab.getAndSet(null)?.invoke(image)
-            frameSink?.invoke(image)
-        } catch (t: Throwable) {
-            TraceLog.e(tag, "Frame handler failed", t)
+            runHandler { pendingGrab.getAndSet(null)?.invoke(image) }
+            frameSink?.let { sink -> runHandler { sink(image) } }
+            for (listener in frameListeners) runHandler { listener(image) }
         } finally {
             image.close()
+        }
+    }
+
+    /** One failing frame consumer must not starve the others. */
+    private inline fun runHandler(block: () -> Unit) {
+        try {
+            block()
+        } catch (t: Throwable) {
+            TraceLog.e(tag, "Frame handler failed", t)
         }
     }
 
@@ -313,6 +324,7 @@ class CameraController(
         orientationListener?.disable()
         orientationListener = null
         frameSink = null
+        frameListeners.clear()
         pendingGrab.set(null)
         val owner = lifecycleOwner
         camera?.let { cam ->
@@ -404,6 +416,15 @@ class CameraController(
 
     fun setFrameSink(sink: ((ImageProxy) -> Unit)?) {
         frameSink = sink
+    }
+
+    /**
+     * Receive every live frame on the analysis thread until the returned
+     * handle is closed. The frame is closed by the caller; do not keep it.
+     */
+    fun addFrameListener(listener: (ImageProxy) -> Unit): AutoCloseable {
+        frameListeners.add(listener)
+        return AutoCloseable { frameListeners.remove(listener) }
     }
 
     private fun startOrientationListener() {
@@ -1078,6 +1099,52 @@ class CameraController(
         } finally {
             pendingGrab.compareAndSet(handler, null)
         }
+    }
+
+    /** The YUV planes of an analysis frame, for sampling without a bitmap. */
+    fun yuvPlanes(image: ImageProxy): com.androidcameramcp.agent.vision.YuvPlanes {
+        val p = image.planes
+        return com.androidcameramcp.agent.vision.YuvPlanes(
+            y = p[0].buffer,
+            yRowStride = p[0].rowStride,
+            u = p[1].buffer,
+            v = p[2].buffer,
+            uvRowStride = p[1].rowStride,
+            uvPixelStride = p[1].pixelStride,
+            width = image.width,
+            height = image.height,
+        )
+    }
+
+    /**
+     * An analysis frame as an upright bitmap, optionally cropped, scaled so its
+     * long edge is at most [maxDimension]. Call on the analysis thread; the
+     * caller owns (and recycles) the result.
+     */
+    fun frameToBitmap(image: ImageProxy, maxDimension: Int, crop: CropRect? = null): Bitmap {
+        val src = image.toBitmap()
+        val rotation = image.imageInfo.rotationDegrees
+        var upright = if (rotation == 0) {
+            src
+        } else {
+            Bitmap.createBitmap(src, 0, 0, src.width, src.height, Matrix().apply { postRotate(rotation.toFloat()) }, true)
+                .also { src.recycle() }
+        }
+        crop?.clamped()?.let { c ->
+            val cropped = cropBitmap(upright, c)
+            if (cropped !== upright) upright.recycle()
+            upright = cropped
+        }
+        val scale = min(1f, maxDimension.toFloat() / max(upright.width, upright.height))
+        if (scale >= 1f) return upright
+        val scaled = Bitmap.createScaledBitmap(
+            upright,
+            max(1, (upright.width * scale).toInt()),
+            max(1, (upright.height * scale).toInt()),
+            true,
+        )
+        if (scaled !== upright) upright.recycle()
+        return scaled
     }
 
     /** Encode an analysis frame as an upright JPEG. Call on the analysis thread. */
