@@ -144,7 +144,7 @@ class MlEngine(private val context: Context, val store: ModelStore) : AutoClosea
     }
 
     private suspend fun segmentStrokes(bitmap: Bitmap, strokes: List<Stroke>): SegMask = run(ModelCatalog.SEGMENTER) { task ->
-        val seg = task as InteractiveSegmenter
+        val seg = (task as SegmenterHandle).seg
         seg.setImage(BitmapImageBuilder(bitmap).build())
         val mask = seg.segment(strokes)
         try {
@@ -299,7 +299,22 @@ class MlEngine(private val context: Context, val store: ModelStore) : AutoClosea
         throw CameraOpException("ML_FAILED", "Could not load model '${spec.id}': ${last?.message}")
     }
 
+    /** InteractiveSegmenter plus the file descriptor its model was opened from. */
+    private class SegmenterHandle(
+        val seg: InteractiveSegmenter,
+        private val pfd: android.os.ParcelFileDescriptor?,
+    ) : AutoCloseable {
+        override fun close() {
+            try {
+                seg.close()
+            } finally {
+                pfd?.close()
+            }
+        }
+    }
+
     private fun create(spec: ModelSpec, delegate: Delegate): AutoCloseable {
+        if (spec.id == ModelCatalog.SEGMENTER.id) return createSegmenter(spec, delegate)
         val base = BaseOptions.builder()
             .setModelAssetBuffer(map(spec))
             .setDelegate(delegate)
@@ -331,11 +346,32 @@ class MlEngine(private val context: Context, val store: ModelStore) : AutoClosea
                     .setScoreThreshold(0.35f)
                     .build(),
             )
-            ModelCatalog.SEGMENTER.id -> InteractiveSegmenter.createFromOptions(
-                context,
-                InteractiveSegmenterOptions.builder().setBaseOptions(base).build(),
-            )
             else -> throw IllegalArgumentException("unknown model ${spec.id}")
+        }
+    }
+
+    /**
+     * tasks-vision 1.3's InteractiveSegmenter does not accept a model given as
+     * a ByteBuffer ("ExternalFile must specify at least one of ..."), so open
+     * it by file descriptor, falling back to the absolute path.
+     */
+    private fun createSegmenter(spec: ModelSpec, delegate: Delegate): AutoCloseable {
+        val file = store.file(spec)
+        val pfd = android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+        return try {
+            val base = BaseOptions.builder().setModelAssetFileDescriptor(pfd.fd).setDelegate(delegate).build()
+            SegmenterHandle(
+                InteractiveSegmenter.createFromOptions(context, InteractiveSegmenterOptions.builder().setBaseOptions(base).build()),
+                pfd,
+            )
+        } catch (t: Throwable) {
+            pfd.close()
+            TraceLog.w(tag, "Segmenter by file descriptor failed (${t.message}); trying the file path")
+            val base = BaseOptions.builder().setModelAssetPath(file.absolutePath).setDelegate(delegate).build()
+            SegmenterHandle(
+                InteractiveSegmenter.createFromOptions(context, InteractiveSegmenterOptions.builder().setBaseOptions(base).build()),
+                null,
+            )
         }
     }
 
@@ -345,14 +381,14 @@ class MlEngine(private val context: Context, val store: ModelStore) : AutoClosea
             is GestureRecognizer -> task.recognize(mp)
             is FaceDetector -> task.detect(mp)
             is ObjectDetector -> task.detect(mp)
-            is InteractiveSegmenter -> {
-                task.setImage(mp)
+            is SegmenterHandle -> {
+                task.seg.setImage(mp)
                 val stroke = Stroke.builder()
                     .setBrushMode(Stroke.BrushMode.POSITIVE)
                     .setPoints(listOf(NormalizedKeypoint.create(0.5f, 0.5f)))
                     .setCompleted(true)
                     .build()
-                task.segment(listOf(stroke)).close()
+                task.seg.segment(listOf(stroke)).close()
             }
             else -> error("unknown task for ${spec.id}")
         }
