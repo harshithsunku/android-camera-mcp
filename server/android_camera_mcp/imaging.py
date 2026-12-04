@@ -2,11 +2,75 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import math
 import re
 
 from PIL import Image, ImageDraw, ImageFont
+
+
+def reference_thumb(jpeg: bytes, max_side: int = 64) -> dict:
+    """Make a small grayscale reference from an upright JPEG."""
+    if max_side < 1:
+        raise ValueError("max_side must be positive")
+    with Image.open(io.BytesIO(jpeg)) as source:
+        image = source.convert("L")
+    image.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+    return {
+        "w": image.width,
+        "h": image.height,
+        "data": base64.b64encode(image.tobytes()).decode("ascii"),
+    }
+
+
+def match_score(reference: dict, jpeg: bytes) -> float:
+    """Return the best grayscale correlation with up to a two-pixel shift."""
+    width, height = reference["w"], reference["h"]
+    if not isinstance(width, int) or not isinstance(height, int) or width < 1 or height < 1:
+        raise ValueError("reference dimensions must be positive integers")
+    original = base64.b64decode(reference["data"], validate=True)
+    if len(original) != width * height:
+        raise ValueError("reference pixel count does not match its dimensions")
+    with Image.open(io.BytesIO(jpeg)) as source:
+        current = source.convert("L").resize((width, height), Image.Resampling.LANCZOS).tobytes()
+
+    def _flat_stats(pixels: bytes) -> tuple[float, bool]:
+        mean = sum(pixels) / len(pixels)
+        variance = sum((value - mean) ** 2 for value in pixels) / len(pixels)
+        return mean, variance < 1.0
+
+    reference_mean, reference_flat = _flat_stats(original)
+    current_mean, current_flat = _flat_stats(current)
+    if reference_flat or current_flat:
+        return 1.0 if reference_flat and current_flat and abs(reference_mean - current_mean) <= 5 else 0.0
+
+    best = -1.0
+    for dy in range(-2, 3):
+        for dx in range(-2, 3):
+            left, top = max(0, dx), max(0, dy)
+            right, bottom = min(width, width + dx), min(height, height + dy)
+            count = (right - left) * (bottom - top)
+            if count <= 0:
+                continue
+            sum_a = sum_b = sum_aa = sum_bb = sum_ab = 0.0
+            for y in range(top, bottom):
+                for x in range(left, right):
+                    a = original[y * width + x]
+                    b = current[(y - dy) * width + x - dx]
+                    sum_a += a
+                    sum_b += b
+                    sum_aa += a * a
+                    sum_bb += b * b
+                    sum_ab += a * b
+            var_a = max(0.0, sum_aa - sum_a * sum_a / count)
+            var_b = max(0.0, sum_bb - sum_b * sum_b / count)
+            if var_a < 1e-6 or var_b < 1e-6:
+                score = 0.0
+            else:
+                score = (sum_ab - sum_a * sum_b / count) / math.sqrt(var_a * var_b)
+            best = max(best, score)
+    return max(-1.0, min(1.0, best))
 
 
 def parse_grid(spec: str | bool, aspect: float | None = None) -> tuple[int, int]:

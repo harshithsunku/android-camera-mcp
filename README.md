@@ -170,16 +170,20 @@ Or if running from a local git clone:
 
 ## Available MCP Tools
 
-The MCP server exposes **15 tools** via `FastMCP`:
+The MCP server exposes **19 tools** via `FastMCP`:
 
 | Category | Tool | Description | Key Parameters |
 | :--- | :--- | :--- | :--- |
 | **Discovery** | `camera_list` | List connected Android agents, online/stale status, active camera, lenses, stream, battery/thermal | — |
 | **Discovery** | `camera_info` | Inspect per-camera capabilities (zoom/EV ranges, flash, manual focus), features, queue and pending commands | `device_id` |
 | **Discovery** | `camera_status` | Live phone state: idle/capturing/streaming, battery, temperature, thermal status, uptime | `device_id` |
-| **Analysis** | `camera_analyze` | Offline on-device ML Kit OCR, QR/barcodes, and exposure/focus hints (compact JSON + normalized crop boxes, no large JPEG by default) | `device_id`, `max_dimension`, `still`, `include_image`, `ocr`, `barcodes`, `stats`, `crop_x/y/w/h`, `crop_cell`, `save_to`, `overwrite` |
-| **Capture** | `camera_capture` | Capture an upright JPEG still (`1600px` long edge default; `0` = full sensor) with presets and phone-side ROI crop | `device_id`, `camera_id`, `max_dimension`, `width`, `height`, `jpeg_quality`, `zoom_ratio`, `torch`, `flash_mode`, `focus_mode`, `exposure_compensation`, `preset`, `crop_x/y/w/h`, `grid`, `crop_cell`, `focus_x/y`, `save_to`, `overwrite` |
-| **Capture** | `camera_preview` | Fast low-resolution frame from the live feed (`640px` default) with optional ROI crop for framing checks | `device_id`, `max_dimension`, `jpeg_quality`, `crop_x/y/w/h`, `grid`, `crop_cell`, `save_to`, `overwrite` |
+| **Analysis** | `camera_analyze` | Offline on-device ML Kit OCR, QR/barcodes, and exposure/focus hints (compact JSON + normalized crop boxes, no large JPEG by default) | `device_id`, `max_dimension`, `still`, `include_image`, `ocr`, `barcodes`, `stats`, `crop_x/y/w/h`, `crop_cell`, `view`, `save_to`, `overwrite` |
+| **Capture** | `camera_capture` | Capture an upright JPEG still (`1600px` long edge default; `0` = full sensor) with presets and phone-side ROI crop | `device_id`, `camera_id`, `max_dimension`, `width`, `height`, `jpeg_quality`, `zoom_ratio`, `torch`, `flash_mode`, `focus_mode`, `exposure_compensation`, `preset`, `crop_x/y/w/h`, `grid`, `crop_cell`, `view`, `focus_x/y`, `save_to`, `overwrite` |
+| **Capture** | `camera_preview` | Fast low-resolution frame from the live feed (`640px` default) with optional ROI crop for framing checks | `device_id`, `max_dimension`, `jpeg_quality`, `crop_x/y/w/h`, `grid`, `crop_cell`, `view`, `save_to`, `overwrite` |
+| **Views** | `camera_view_save` | Save lens, zoom, focus, exposure, torch, crop and scene reference | `device_id`, `name`, `note`, `crop_x/y/w/h`, `crop_cell`, `grid`, `refresh` |
+| **Views** | `camera_view_list` | List saved views for a device | `device_id` |
+| **Views** | `camera_view_apply` | Apply a saved setup without an image | `device_id`, `name` |
+| **Views** | `camera_view_delete` | Delete a saved view | `device_id`, `name` |
 | **Stream** | `camera_stream_start` | Start a temporary low-FPS stream with duration and idle auto-stop | `device_id`, `fps`, `max_dimension`, `jpeg_quality`, `duration_s`, `idle_timeout_s` |
 | **Stream** | `camera_stream_frame` | Newest stream frame; optionally wait for one newer than `after_sequence` | `device_id`, `after_sequence`, `wait_s`, `grid`, `save_to`, `overwrite` |
 | **Stream** | `camera_stream_stop` | Stop the stream (idempotent) | `device_id` |

@@ -46,13 +46,14 @@ Inputs:
 - `crop_cell` (for example `"C4"` or `"C4:E6"`): phone-side crop using the named grid cells
 - `focus_x`, `focus_y` (0..1, upright, same coords as `crop_*`): focus and meter on this point before the shot, then hold it (needs `focus_point`)
 - `save_to` (optional JPEG path), `overwrite` (default false)
+- `view` (optional saved view name): apply its camera settings and crop before capture
 
 Recommended framing workflow: `camera_preview` → pick ROI → `camera_capture(crop_*=..., max_dimension=1600)` (optionally with `zoom_ratio`).
 
 Returns a text line with size, camera id and timing, plus the image.
 
 ### `camera_preview`
-Inputs: `device_id`, `max_dimension` (160–1280, default 640), `jpeg_quality` (default 70), optional `crop_x`, `crop_y`, `crop_w`, `crop_h` (0..1, upright ROI cropped on the phone), `grid`, `crop_cell`, `save_to` (optional JPEG path), `overwrite` (default false).
+Inputs: `device_id`, `max_dimension` (160–1280, default 640), `jpeg_quality` (default 70), optional `crop_x`, `crop_y`, `crop_w`, `crop_h` (0..1, upright ROI cropped on the phone), `grid`, `crop_cell`, `view` (saved setup and crop), `save_to` (optional JPEG path), `overwrite` (default false).
 
 Fast low-resolution frame. Sources, in order:
 1. the newest frame of an active stream if it is under 2 s old (no phone round trip),
@@ -67,6 +68,23 @@ Call `camera_preview(grid="auto")` or `camera_capture(grid="auto")`, read the la
 
 Columns run `A` through at most `Z` from left to right; rows start at `1` at the top. A cell such as `C4` selects one rectangle; `C4:E6` includes both corners and every cell between them. Corner order and letter case do not matter. Explicit grids allow 2–26 columns and 2–40 rows. `"auto"` uses 8 columns and picks rows from the returned image's aspect ratio; pass the reported dimensions for later `crop_cell` calls. Without `grid`, `crop_cell` uses `8x6`. When all four `crop_x/y/w/h` values are supplied, the selected cell is inside that base crop. The resulting ROI is cropped on the phone before upload.
 
+## Saved views
+
+Set the lens, zoom, focus point or distance, exposure and torch for a spot on your bench. Then call `camera_view_save(device_id="phone-1", name="mcu_pins", note="MCU header", crop_cell="C4")` to store those settings, a crop and a small grayscale reference image. Names are case-insensitive, start with a letter or digit, and use up to 40 characters from `a-z`, `0-9`, `_` and `-`. Saving requires a phone app that reports `settings` in `camera_status`.
+
+Later, call `camera_capture(device_id="phone-1", view="mcu_pins")`, `camera_preview(..., view="mcu_pins")`, or `camera_analyze(..., view="mcu_pins")`. The server applies changed settings, reapplying the saved setup after a camera switch, then uses the view's crop. A call's explicit `crop_*` replaces the view crop; `crop_cell` selects a cell inside the view crop (or inside an explicit crop). Use `camera_view_apply` to set up the camera without taking an image. Use `camera_view_list` to inspect saved settings and `camera_view_delete` to remove a view.
+
+When an image covers the full view crop, the first text line reports `view mcu_pins match 0.93`. A score below 0.6 adds a `WARNING`: the rig may have moved or the scene may have changed. Check the framing. If the rig was deliberately moved and re-aimed, call `camera_view_save(device_id="phone-1", name="mcu_pins", refresh=true)` to replace only its reference. `camera_analyze` can report a match only when the backend returns a JPEG.
+
+Views live in `~/.android-camera-mcp/views`, one JSON file per device. Set `ANDROID_CAMERA_MCP_VIEWS_DIR` to use another directory.
+
+| Tool | Inputs | Result |
+|------|--------|--------|
+| `camera_view_save` | `device_id`, `name`, optional `note`, `crop_x/y/w/h`, `crop_cell`, `grid`, `refresh` | Saves settings, crop and reference; `refresh=true` replaces only the reference |
+| `camera_view_list` | `device_id` | Names, notes, camera, zoom, focus, exposure, crop and save time |
+| `camera_view_apply` | `device_id`, `name` | Applies saved camera settings without an image |
+| `camera_view_delete` | `device_id`, `name` | Removes one saved view |
+
 ## Analysis tools
 
 ### `camera_analyze`
@@ -74,7 +92,7 @@ On-device OCR + barcodes + exposure/focus stats (ML Kit, offline).
 
 Inputs: `device_id`, `max_dimension` (default 1280), `still` (default false =
 live frame), `include_image` (default false), `ocr` / `barcodes` / `stats`
-(default true), optional `crop_*`, `crop_cell` (uses `8x6`), `save_to` (optional JPEG path),
+(default true), optional `crop_*`, `crop_cell` (uses `8x6`), `view` (saved setup and crop), `save_to` (optional JPEG path),
 `overwrite` (default false).
 
 Returns text with:

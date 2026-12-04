@@ -19,17 +19,23 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
+import os
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ImageContent, TextContent
 
-from android_camera_mcp.imaging import cell_to_crop, grid_caption, overlay_grid, parse_grid
+from android_camera_mcp.imaging import (
+    cell_to_crop, grid_caption, match_score, overlay_grid, parse_grid, reference_thumb,
+)
 
 from .gateway_client import GatewayUnavailable
 from .saving import CaptureArchive, resolve_save_path, save_jpeg
+from .views import ViewStore, normalize_name
 
 logger = logging.getLogger("mcp_camera")
 
@@ -77,6 +83,9 @@ Workflow:
 10. Capture/preview with grid="auto", read the cell labels and reported
     grid=COLSxROWS, then camera_capture(crop_cell="C4", grid="<same COLSxROWS>",
     max_dimension=1600). The phone crops before uploading the close-up.
+11. Save a repeatable camera setup with camera_view_save(name="mcu_pins") after
+    setting lens, zoom, focus and exposure. Later use camera_capture(view="mcu_pins");
+    check its match score and re-aim or refresh the reference if the rig moved.
 """
 
 
@@ -190,6 +199,86 @@ def _cell_crop(
     return crop, f"crop_cell {crop_cell} -> crop {x:.3f},{y:.3f} {w:.3f}x{h:.3f}"
 
 
+def _resolve_crop(
+    view: Optional[Dict[str, Any]], crop_cell: Optional[str], grid: Optional[str],
+    crop_x: Optional[float], crop_y: Optional[float],
+    crop_w: Optional[float], crop_h: Optional[float],
+) -> tuple[tuple[Optional[float], Optional[float], Optional[float], Optional[float]], str, bool]:
+    """Apply the view crop, then any caller crop or cell inside that base."""
+    explicit = any(value is not None for value in (crop_x, crop_y, crop_w, crop_h))
+    if view is not None and explicit and not all(
+        value is not None for value in (crop_x, crop_y, crop_w, crop_h)
+    ):
+        raise ValueError("crop_x, crop_y, crop_w and crop_h must be set together with a view")
+    if view is not None and not explicit and view.get("crop"):
+        crop = view["crop"]
+        crop_x, crop_y, crop_w, crop_h = (crop[key] for key in ("x", "y", "w", "h"))
+    crop_note = ""
+    if crop_cell is not None:
+        (crop_x, crop_y, crop_w, crop_h), crop_note = _cell_crop(
+            crop_cell, grid, crop_x, crop_y, crop_w, crop_h
+        )
+    return (crop_x, crop_y, crop_w, crop_h), crop_note, view is not None and not explicit and crop_cell is None
+
+
+def _validated_crop(
+    crop_x: Optional[float], crop_y: Optional[float],
+    crop_w: Optional[float], crop_h: Optional[float],
+) -> Optional[Dict[str, float]]:
+    """Validate an optional normalized rectangle for a saved view."""
+    values = (crop_x, crop_y, crop_w, crop_h)
+    if all(value is None for value in values):
+        return None
+    if not all(isinstance(value, (int, float)) and math.isfinite(value) for value in values):
+        raise ValueError("crop_x, crop_y, crop_w and crop_h must all be finite numbers")
+    x, y, w, h = values
+    if not (0 <= x < 1 and 0 <= y < 1 and 0 < w <= 1 and 0 < h <= 1 and x + w <= 1 and y + h <= 1):
+        raise ValueError("crop must be a positive rectangle within normalized image coordinates (0..1)")
+    return {"x": x, "y": y, "w": w, "h": h}
+
+
+def _saved_settings(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Keep only status values that can be replayed on the phone."""
+    settings = data.get("settings")
+    if not isinstance(settings, dict):
+        raise ValueError("phone status has no settings; update the phone app before saving views")
+    camera_id = settings.get("camera_id", data.get("camera_id"))
+    if camera_id is None:
+        raise ValueError("phone status has no camera_id; cannot save a reproducible view")
+    reported_focus = settings.get("focus") or {}
+    focus = {"mode": reported_focus.get("mode")}
+    if focus["mode"] == "manual" and "distance" in reported_focus:
+        focus["distance"] = reported_focus["distance"]
+    elif focus["mode"] == "auto" and "point" in reported_focus:
+        focus["point"] = reported_focus["point"]
+    reported_exposure = settings.get("exposure") or {}
+    exposure = {"mode": reported_exposure.get("mode")}
+    mode_keys = ("iso", "exposure_time_ns") if exposure["mode"] == "manual" else ("exposure_compensation",)
+    for key in (*mode_keys, "ae_lock", "awb_lock", "antibanding"):
+        if key in reported_exposure:
+            exposure[key] = reported_exposure[key]
+    return {
+        "camera_id": camera_id,
+        "zoom_ratio": settings.get("zoom_ratio"),
+        "torch": settings.get("torch"),
+        "focus": focus,
+        "exposure": exposure,
+    }
+
+
+def _view_match_note(view: Dict[str, Any], jpeg: bytes) -> str:
+    """Describe how closely a returned JPEG matches a view reference."""
+    score = match_score(view["reference"], jpeg)
+    name = view["name"]
+    if score < 0.6:
+        return (
+            f"; WARNING view {name} match {score:.2f}: the scene differs from when the view was saved "
+            "— the rig may have moved or the scene changed; re-aim and call "
+            f"camera_view_save(name=\"{name}\", refresh=true) if the rig moved"
+        )
+    return f"; view {name} match {score:.2f}"
+
+
 def _trace(tool: str, device_id: Optional[str], t0: float, result: Any = None, error: Any = None) -> None:
     ms = int((time.monotonic() - t0) * 1000)
     if error is not None:
@@ -207,9 +296,15 @@ def _trace(tool: str, device_id: Optional[str], t0: float, result: Any = None, e
 
 
 def create_mcp_server(
-    backend: Any, archive: CaptureArchive | None = None, save_root: Path | None = None
+    backend: Any, archive: CaptureArchive | None = None, save_root: Path | None = None,
+    views_dir: Path | None = None,
 ) -> FastMCP:
     mcp = FastMCP("android-camera", instructions=INSTRUCTIONS)
+    view_store = ViewStore(
+        views_dir if views_dir is not None else Path(
+            os.environ.get("ANDROID_CAMERA_MCP_VIEWS_DIR") or "~/.android-camera-mcp/views"
+        )
+    )
 
     def _persist_image(
         result: Dict[str, Any], tool: str, device_id: str, params: Dict[str, Any],
@@ -264,6 +359,79 @@ def create_mcp_server(
         _trace(tool, device_id, t0, result)
         return result
 
+    def _lookup_view(device_id: str, name: str) -> tuple[Optional[Dict[str, Any]], Optional[str]]:
+        """Find a view before any backend call, with a useful unknown-name error."""
+        try:
+            view = view_store.get(device_id, name)
+        except ValueError as exc:
+            return None, f"[INVALID_ARGUMENT] {exc}"
+        if view is None:
+            known = ", ".join(item["name"] for item in view_store.list(device_id)) or "none"
+            return None, f"[INVALID_ARGUMENT] unknown view '{name}' (known: {known})"
+        return view, None
+
+    async def _apply_view(device_id: str, view: Dict[str, Any]) -> Optional[str]:
+        """Replay only changed settings, stopping at the first failed command."""
+        t0 = time.monotonic()
+        try:
+            result = await backend.status(device_id)
+        except Exception as exc:
+            _trace("camera_view_apply", device_id, t0, error=exc)
+            return f"status failed: {_gateway_error(exc)}"
+        _trace("camera_view_apply", device_id, t0, result)
+        if not result.get("success"):
+            return f"status failed: {_err_text(result)}"
+        try:
+            current = _saved_settings(result.get("data") or {})
+        except ValueError as exc:
+            return f"status failed: [INVALID_ARGUMENT] {exc}"
+
+        camera_changed = current["camera_id"] != view["camera_id"]
+        commands: list[tuple[str, str, Dict[str, Any], bool]] = [
+            ("camera", "select_camera", {"camera_id": view["camera_id"]}, camera_changed),
+            ("zoom", "set_zoom", {"zoom_ratio": view["zoom_ratio"]},
+             view.get("zoom_ratio") is not None and (camera_changed or current["zoom_ratio"] != view["zoom_ratio"])),
+        ]
+        focus = view.get("focus") or {}
+        focus_mode = focus.get("mode")
+        focus_params: Dict[str, Any] = {"mode": focus_mode}
+        if focus_mode == "manual" and "distance" in focus:
+            focus_params["distance"] = focus["distance"]
+        if focus_mode == "auto" and isinstance(focus.get("point"), dict):
+            focus_params.update({key: focus["point"][key] for key in ("x", "y") if key in focus["point"]})
+        focus_changed = bool(focus_mode) and (
+            camera_changed or current["focus"] != focus or
+            (focus_mode == "auto" and "point" in focus)
+        )
+        commands.append(("focus", "set_focus", focus_params, focus_changed))
+
+        exposure = view.get("exposure") or {}
+        exposure_mode = exposure.get("mode")
+        if exposure_mode == "manual":
+            keys = ("iso", "exposure_time_ns", "ae_lock", "awb_lock")
+        else:
+            keys = ("mode", "exposure_compensation", "ae_lock", "awb_lock")
+        exposure_params = {key: exposure[key] for key in keys if key in exposure}
+        compare_keys = ("mode",) + keys
+        if exposure.get("antibanding") not in (None, "default"):
+            exposure_params["antibanding"] = exposure["antibanding"]
+            compare_keys += ("antibanding",)
+        exposure_changed = bool(exposure_mode) and (
+            camera_changed or any(current["exposure"].get(key) != exposure.get(key) for key in compare_keys)
+        )
+        commands.append(("exposure", "set_exposure", exposure_params, exposure_changed))
+        commands.append((
+            "torch", "set_torch", {"enabled": view.get("torch")},
+            view.get("torch") is not None and (camera_changed or current["torch"] != view["torch"]),
+        ))
+        for setting, action, params, changed in commands:
+            if not changed:
+                continue
+            reply = await _control("camera_view_apply", device_id, action, params, timeout=15.0 if action == "select_camera" else 10.0)
+            if not reply.get("success"):
+                return f"{setting} failed: {_err_text(reply)}"
+        return None
+
     async def _missing_controls(device_id: str, needed: List[str]) -> Optional[str]:
         """Error text when the active camera does not report every control in
         `needed`, else None. Older app versions ignore parameters they do not
@@ -290,6 +458,7 @@ def create_mcp_server(
     async def _image_call(
         tool: str, device_id: str, label: str, coro: Any, params: Dict[str, Any],
         grid: Optional[str] = None, crop_note: str = "",
+        view: Optional[Dict[str, Any]] = None, check_match: bool = False,
     ) -> list:
         t0 = time.monotonic()
         try:
@@ -332,6 +501,13 @@ def create_mcp_server(
             contents[0] = TextContent(type="text", text=contents[0].text + grid_note)
         if note:
             contents[0] = TextContent(type="text", text=contents[0].text + note)
+        if view is not None and check_match and result.get("image"):
+            try:
+                contents[0] = TextContent(
+                    type="text", text=contents[0].text + _view_match_note(view, result["image"])
+                )
+            except (OSError, ValueError, KeyError) as exc:
+                logger.warning("tool %s device=%s view match failed: %s", tool, device_id, exc)
         return contents
 
     # ---- Discovery ----
@@ -400,6 +576,141 @@ def create_mcp_server(
             return f"Failed: {_err_text(result)}"
         return json.dumps(result.get("data") or {}, indent=2, default=str) + _timing_text(result)
 
+    # ---- Saved views ----
+
+    @mcp.tool()
+    async def camera_view_save(
+        device_id: str, name: str, note: Optional[str] = None,
+        crop_x: Optional[float] = None, crop_y: Optional[float] = None,
+        crop_w: Optional[float] = None, crop_h: Optional[float] = None,
+        crop_cell: Optional[str] = None, grid: Optional[str] = None,
+        refresh: bool = False,
+    ) -> str:
+        """Save the live lens, zoom, focus, exposure, torch and crop as a view.
+
+        The reference is a small grayscale preview of the saved crop. With
+        refresh=true, keep the saved settings and crop and replace only its
+        reference after deliberately moving and re-aiming the rig.
+        """
+        try:
+            name = normalize_name(name)
+            if refresh:
+                saved, error = _lookup_view(device_id, name)
+                if error:
+                    return error
+                apply_error = await _apply_view(device_id, saved)
+                if apply_error:
+                    return f"View refresh failed: {apply_error}"
+                view = dict(saved)
+                crop = view.get("crop")
+            else:
+                base = _validated_crop(crop_x, crop_y, crop_w, crop_h)
+                if crop_cell is not None:
+                    grid_spec = _grid_spec(grid)
+                    base_coords = (
+                        tuple(base[key] for key in ("x", "y", "w", "h"))
+                        if base else (None, None, None, None)
+                    )
+                    coords, _ = _cell_crop(
+                        crop_cell, grid_spec, *base_coords,
+                    )
+                    crop = _validated_crop(*coords)
+                else:
+                    crop = base
+                t0 = time.monotonic()
+                try:
+                    status = await backend.status(device_id)
+                except Exception as exc:
+                    _trace("camera_view_save", device_id, t0, error=exc)
+                    return f"View save failed: {_gateway_error(exc)}"
+                _trace("camera_view_save", device_id, t0, status)
+                if not status.get("success"):
+                    return f"View save failed: {_err_text(status)}"
+                settings = _saved_settings(status.get("data") or {})
+                view = {
+                    "name": name,
+                    "note": note or "",
+                    "saved_at": datetime.now(timezone.utc).isoformat(),
+                    **settings,
+                    "crop": crop,
+                }
+        except ValueError as exc:
+            return f"View save failed: [INVALID_ARGUMENT] {exc}"
+
+        crop_args = {f"crop_{key}": crop[key] if crop else None for key in ("x", "y", "w", "h")}
+        t0 = time.monotonic()
+        try:
+            preview = await backend.preview(device_id, max_dimension=320, **crop_args)
+        except Exception as exc:
+            _trace("camera_view_save", device_id, t0, error=exc)
+            return f"View save failed: {_gateway_error(exc)}"
+        _trace("camera_view_save", device_id, t0, preview)
+        if not preview.get("success"):
+            return f"View save failed: reference preview: {_err_text(preview)}"
+        jpeg = preview.get("image")
+        if not jpeg:
+            return "View save failed: reference preview returned no JPEG"
+        try:
+            view["reference"] = reference_thumb(jpeg)
+            view_store.save(device_id, view)
+        except (OSError, ValueError) as exc:
+            return f"View save failed: [STORAGE_ERROR] {exc}"
+        crop_text = "full frame" if crop is None else ",".join(f"{crop[key]:.3f}" for key in ("x", "y", "w", "h"))
+        action = "Refreshed reference for" if refresh else "Saved"
+        return (
+            f"{action} view {name}: camera {view['camera_id']}, zoom {view['zoom_ratio']}, "
+            f"focus {view['focus'].get('mode')}, exposure {view['exposure'].get('mode')}, "
+            f"torch {view['torch']}, crop {crop_text}; reference {view['reference']['w']}x{view['reference']['h']}."
+        )
+
+    @mcp.tool()
+    async def camera_view_list(device_id: str) -> str:
+        """List saved views with their settings, crop, note and save time."""
+        views = view_store.list(device_id)
+        if not views:
+            return f"No saved views for {device_id}."
+        lines = []
+        for view in views:
+            focus = view.get("focus") or {}
+            exposure = view.get("exposure") or {}
+            focus_text = focus.get("mode", "unknown")
+            if focus.get("point"):
+                focus_text += f" at {focus['point']}"
+            elif focus.get("distance") is not None:
+                focus_text += f" distance {focus['distance']}"
+            exposure_text = exposure.get("mode", "unknown")
+            if exposure_text == "manual":
+                exposure_text += f" ISO {exposure.get('iso')}, {exposure.get('exposure_time_ns')} ns"
+            else:
+                exposure_text += f" EV {exposure.get('exposure_compensation')}"
+            lines.append(
+                f"- {view['name']}: {view.get('note') or '(no note)'}; camera {view.get('camera_id')}; "
+                f"zoom {view.get('zoom_ratio')}; focus {focus_text}; exposure {exposure_text}; "
+                f"crop {view.get('crop') or 'full frame'}; saved_at {view.get('saved_at')}"
+            )
+        return "Saved views:\n" + "\n".join(lines)
+
+    @mcp.tool()
+    async def camera_view_delete(device_id: str, name: str) -> str:
+        """Delete a saved view for one device."""
+        try:
+            deleted = view_store.delete(device_id, name)
+            name = normalize_name(name)
+        except ValueError as exc:
+            return f"[INVALID_ARGUMENT] {exc}"
+        return f"Deleted view {name}." if deleted else f"[INVALID_ARGUMENT] unknown view '{name}'"
+
+    @mcp.tool()
+    async def camera_view_apply(device_id: str, name: str) -> str:
+        """Apply a saved view's camera settings without taking an image."""
+        view, error = _lookup_view(device_id, name)
+        if error:
+            return error
+        apply_error = await _apply_view(device_id, view)
+        if apply_error:
+            return f"View {view['name']} apply failed: {apply_error}"
+        return f"View {view['name']} applied: camera, zoom, focus, exposure and torch ready."
+
     # ---- Capture ----
 
     @mcp.tool()
@@ -426,6 +737,7 @@ def create_mcp_server(
         overwrite: bool = False,
         grid: Optional[str] = None,
         crop_cell: Optional[str] = None,
+        view: Optional[str] = None,
     ) -> list:
         """Capture a JPEG still, optionally cropped on the phone, and return it.
 
@@ -453,15 +765,22 @@ def create_mcp_server(
         existing file; otherwise saving reports a failure and returns the image.
         grid labels the returned image; crop_cell selects a labelled region
         for phone-side cropping (inside crop_* when all four are set).
+        view: apply a saved setup and use its crop; crop_cell selects a cell
+        inside that crop. A scene match score is reported for the full view.
         """
         params = {key: value for key, value in locals().items() if value is not None}
+        view_data = None
+        if view is not None:
+            view_data, error = _lookup_view(device_id, view)
+            if error:
+                return [TextContent(type="text", text=f"Capture failed: {error}")]
         try:
             grid_spec = _grid_spec(grid)
-            crop_note = ""
-            if crop_cell is not None:
-                (crop_x, crop_y, crop_w, crop_h), crop_note = _cell_crop(
-                    crop_cell, grid_spec, crop_x, crop_y, crop_w, crop_h
-                )
+            (crop_x, crop_y, crop_w, crop_h), crop_note, check_match = _resolve_crop(
+                view_data, crop_cell, grid_spec, crop_x, crop_y, crop_w, crop_h
+            )
+            check_match = check_match and camera_id is None and zoom_ratio is None and preset is None
+            if crop_cell is not None or view_data is not None:
                 params.update(crop_x=crop_x, crop_y=crop_y, crop_w=crop_w, crop_h=crop_h)
         except ValueError as e:
             return [TextContent(type="text", text=f"Capture failed: [INVALID_ARGUMENT] {e}")]
@@ -471,6 +790,10 @@ def create_mcp_server(
             missing = await _missing_controls(device_id, ["focus_point"])
             if missing:
                 return [TextContent(type="text", text=f"Capture failed: {missing}")]
+        if view_data is not None:
+            apply_error = await _apply_view(device_id, view_data)
+            if apply_error:
+                return [TextContent(type="text", text=f"Capture failed: view {view_data['name']} {apply_error}")]
         return await _image_call(
             "camera_capture",
             device_id,
@@ -498,6 +821,8 @@ def create_mcp_server(
             params,
             grid=grid_spec,
             crop_note=crop_note,
+            view=view_data,
+            check_match=check_match,
         )
 
     @mcp.tool()
@@ -513,6 +838,7 @@ def create_mcp_server(
         overwrite: bool = False,
         grid: Optional[str] = None,
         crop_cell: Optional[str] = None,
+        view: Optional[str] = None,
     ) -> list:
         """Fast low-resolution frame (default 640 px long edge) to check framing
         before a full capture. Taken from the live camera feed without the
@@ -521,18 +847,27 @@ def create_mcp_server(
         crop_*: optional normalized ROI cropped on the phone (same coords as
         camera_capture) — useful to verify a region before a high-res crop.
         grid labels the returned image; crop_cell selects a phone-side crop.
+        view applies a saved setup and crop; a full-view frame gets a match score.
         save_to: write the JPEG to a project path; overwrite=true replaces it."""
         params = {key: value for key, value in locals().items() if value is not None}
+        view_data = None
+        if view is not None:
+            view_data, error = _lookup_view(device_id, view)
+            if error:
+                return [TextContent(type="text", text=f"Preview failed: {error}")]
         try:
             grid_spec = _grid_spec(grid)
-            crop_note = ""
-            if crop_cell is not None:
-                (crop_x, crop_y, crop_w, crop_h), crop_note = _cell_crop(
-                    crop_cell, grid_spec, crop_x, crop_y, crop_w, crop_h
-                )
+            (crop_x, crop_y, crop_w, crop_h), crop_note, check_match = _resolve_crop(
+                view_data, crop_cell, grid_spec, crop_x, crop_y, crop_w, crop_h
+            )
+            if crop_cell is not None or view_data is not None:
                 params.update(crop_x=crop_x, crop_y=crop_y, crop_w=crop_w, crop_h=crop_h)
         except ValueError as e:
             return [TextContent(type="text", text=f"Preview failed: [INVALID_ARGUMENT] {e}")]
+        if view_data is not None:
+            apply_error = await _apply_view(device_id, view_data)
+            if apply_error:
+                return [TextContent(type="text", text=f"Preview failed: view {view_data['name']} {apply_error}")]
         return await _image_call(
             "camera_preview",
             device_id,
@@ -549,6 +884,8 @@ def create_mcp_server(
             params,
             grid=grid_spec,
             crop_note=crop_note,
+            view=view_data,
+            check_match=check_match,
         )
 
 
@@ -568,6 +905,7 @@ def create_mcp_server(
         save_to: Optional[str] = None,
         overwrite: bool = False,
         crop_cell: Optional[str] = None,
+        view: Optional[str] = None,
     ) -> list:
         """On-device scene analysis: OCR, barcodes and exposure/focus hints.
 
@@ -579,18 +917,27 @@ def create_mcp_server(
         still=true forces a full still instead of a live preview frame.
         include_image=true also returns the analyzed JPEG (larger payload).
         crop_cell selects a labelled cell in an 8x6 grid, inside crop_* when set.
+        view applies a saved setup and crop; matching requires an image result.
         save_to: save the analyzed JPEG when available; overwrite=true replaces it.
         """
         params = {key: value for key, value in locals().items() if value is not None}
+        view_data = None
+        if view is not None:
+            view_data, error = _lookup_view(device_id, view)
+            if error:
+                return [TextContent(type="text", text=f"Analyze failed: {error}")]
         try:
-            crop_note = ""
-            if crop_cell is not None:
-                (crop_x, crop_y, crop_w, crop_h), crop_note = _cell_crop(
-                    crop_cell, None, crop_x, crop_y, crop_w, crop_h
-                )
+            (crop_x, crop_y, crop_w, crop_h), crop_note, check_match = _resolve_crop(
+                view_data, crop_cell, None, crop_x, crop_y, crop_w, crop_h
+            )
+            if crop_cell is not None or view_data is not None:
                 params.update(crop_x=crop_x, crop_y=crop_y, crop_w=crop_w, crop_h=crop_h)
         except ValueError as e:
             return [TextContent(type="text", text=f"Analyze failed: [INVALID_ARGUMENT] {e}")]
+        if view_data is not None:
+            apply_error = await _apply_view(device_id, view_data)
+            if apply_error:
+                return [TextContent(type="text", text=f"Analyze failed: view {view_data['name']} {apply_error}")]
         t0 = time.monotonic()
         try:
             result = await backend.analyze(
@@ -629,6 +976,11 @@ def create_mcp_server(
         lines[0] += _persist_image(
             result, "camera_analyze", device_id, params, returned_image=include_image
         )
+        if view_data is not None and check_match and result.get("image"):
+            try:
+                lines[0] += _view_match_note(view_data, result["image"])
+            except (OSError, ValueError, KeyError) as exc:
+                logger.warning("tool camera_analyze device=%s view match failed: %s", device_id, exc)
         blocks = data.get("text_blocks") or []
         if blocks:
             lines.append("Text blocks (use x,y,w,h as crop_*):")
