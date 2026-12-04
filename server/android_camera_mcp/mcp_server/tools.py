@@ -38,6 +38,7 @@ from .bench_tools import register_bench_tools
 from .ml_tools import register_ml_tools
 from .zoom_tools import register_zoom_tools
 from .target_tools import register_target_tools
+from .clip_tools import register_clip_tools
 from .prompts import register_prompts
 from .saving import SUFFIXES, CaptureArchive, resolve_save_path, save_jpeg
 from .views import ViewStore, normalize_name
@@ -107,6 +108,9 @@ Workflow:
     target=true on camera_capture (isolate=true removes the background),
     camera_preview, camera_analyze, camera_burst (follows it while it moves)
     and camera_wait; camera_target_status reports where it is and how it moves.
+15. Motion over seconds: camera_clip(seconds=3) records an MP4 (save_to for the
+    human) and returns a keyframe sheet; camera_clip_frames(clip_id, at_ms=[..])
+    shows exact moments.
 """
 
 
@@ -1482,5 +1486,6 @@ def create_mcp_server(
     register_ml_tools(mcp, backend, **helpers)
     register_zoom_tools(mcp, backend, **helpers)
     register_target_tools(mcp, backend, **helpers)
+    register_clip_tools(mcp, backend, **helpers)
     register_prompts(mcp)
     return mcp

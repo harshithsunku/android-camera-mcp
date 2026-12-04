@@ -364,6 +364,18 @@ class BenchOps(private val camera: CameraController) {
         return meta to image
     }
 
+    /** A labelled contact sheet of [tiles] (recycled by the caller) as one JPEG. */
+    suspend fun composeSheet(
+        tiles: List<Bitmap>,
+        labels: List<String>,
+        maxDimension: Int,
+        quality: Int,
+    ): CameraController.CaptureResult = withContext(Dispatchers.Default) {
+        require(tiles.isNotEmpty())
+        val layout = ContactSheetLayout.compute(tiles.size, tiles[0].width.toFloat() / tiles[0].height, maxDimension)
+        encode(renderSheet(layout, tiles, labels, highlight = null), quality)
+    }
+
     // ---- helpers ----
 
     private fun uprightAspect(img: ImageProxy, crop: CameraController.CropRect?): Float {

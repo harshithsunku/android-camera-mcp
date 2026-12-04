@@ -68,6 +68,9 @@ ALLOWED_ACTIONS = {
     "target_set",
     "target_status",
     "target_clear",
+    "clip",
+    "clip_get",
+    "clip_frames",
 }
 
 # Light, read-only or stop actions skip the per-device queue so they are

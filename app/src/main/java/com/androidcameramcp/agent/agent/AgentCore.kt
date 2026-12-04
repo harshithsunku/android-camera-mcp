@@ -106,6 +106,7 @@ class AgentCore(
     private val ml by lazy { MlOps(context, camera) }
     /** One tracked target ("keep seeing this object"). */
     private val target by lazy { TargetSession(camera, { ml }, scope) }
+    private val clips by lazy { ClipRecorder(camera, context.cacheDir) }
 
     private val streamer = FrameStreamer(
         scope = scope,
@@ -234,6 +235,7 @@ class AgentCore(
                         add("wait_change")
                         add("wait_hands")
                         add("target")
+                        add("clip")
                     }
                 }
             ),
@@ -462,7 +464,7 @@ class AgentCore(
                 p.put("x", crop.x.toDouble()).put("y", crop.y.toDouble()).put("w", crop.w.toDouble()).put("h", crop.h.toDouble())
                 action to p
             }
-            action == "burst" -> {
+            action == "burst" || action == "clip" -> {
                 putCrop(crop)
                 p.put("target_follow", true)
                 action to p
@@ -564,6 +566,9 @@ class AgentCore(
         "burst" -> doBurst(params, timing)
         "wait_change" -> doWaitChange(params, timing)
         "ml" -> Reply(ml.manage(params), source = "AI models").also { sendCapabilities() }
+        "clip" -> doClip(params, timing)
+        "clip_get" -> doClipGet(params)
+        "clip_frames" -> doClipFrames(params, timing)
         "target_set" -> doTargetSet(params, timing)
         "target_status" -> doTargetStatus(params, timing)
         "target_clear" -> {
@@ -797,6 +802,98 @@ class AgentCore(
     }
 
     /** Isolate the object at a point (segmentation model) and replace its background. */
+    /** Record a short MP4 clip; reply with a keyframe sheet (the MP4 comes from clip_get). */
+    private suspend fun doClip(params: JSONObject, timing: Timing): Reply {
+        if (ml.wantsBlur(params)) {
+            throw CameraOpException("PRIVACY_BLUR", "Clips are not face-blurred; turn 'always blur faces' off or use camera_burst")
+        }
+        val seconds = optDouble(params, "seconds", 3.0).coerceIn(0.5, 15.0)
+        val fps = params.optInt("fps", 30).coerceIn(5, 30)
+        val maxDim = params.optInt("max_dimension", 1280).coerceIn(320, 1920)
+        val keyCount = params.optInt("keyframes", 8).coerceIn(2, 16)
+        val quality = params.optInt("quality", 80).coerceIn(1, 100)
+        val fixed = parseCrop(params)
+        val provider: () -> CameraController.CropRect? =
+            if (params.optBoolean("target_follow", false) && fixed != null) {
+                val size = NormRect(fixed.x, fixed.y, fixed.w, fixed.h)
+                ({ target.centeredCrop(size)?.let { CameraController.CropRect(it.x, it.y, it.w, it.h) } ?: fixed })
+            } else {
+                ({ fixed })
+            }
+        val t0 = SystemClock.elapsedRealtime()
+        val clip = withCamera(timing) { clips.record(seconds, fps, maxDim, keyCount, 640, provider) }
+        timing.captureMs = SystemClock.elapsedRealtime() - t0 - timing.queueMs
+        val sheet = try {
+            bench.composeSheet(
+                clip.keyframes.map { it.second },
+                clip.keyframes.mapIndexed { i, (ms, _) -> "#${i + 1}  +$ms ms" },
+                params.optInt("sheet_max_dimension", 1600).coerceIn(480, 2048),
+                quality,
+            )
+        } finally {
+            clip.keyframes.forEach { it.second.recycle() }
+        }
+        val data = imageMeta(sheet)
+        data.put("clip_id", clip.id)
+        data.put("frames", clip.frames)
+        data.put("duration_ms", clip.durationMs)
+        data.put("fps", if (clip.durationMs > 0) Math.round((clip.frames - 1) * 10000.0 / clip.durationMs) / 10.0 else 0.0)
+        data.put("video_width", clip.width)
+        data.put("video_height", clip.height)
+        data.put("video_bytes", clip.file.length())
+        data.put("keyframe_times_ms", JSONArray(clip.keyframes.map { it.first }))
+        data.put("started_at_ms", clip.startedAtMs)
+        data.put("mp4_available", gatewayBlob)
+        return Reply(data, sheet, "AI clip")
+    }
+
+    /** The MP4 of a recorded clip as a blob frame (needs a gateway that announced "blob"). */
+    private fun doClipGet(params: JSONObject): Reply {
+        if (!gatewayBlob) throw CameraOpException("UNSUPPORTED_CONTROL", "This gateway cannot receive video payloads (no 'blob' support); update the gateway")
+        val id = params.optString("clip_id", "")
+        val f = clips.file(id) ?: throw invalid("Unknown or expired clip_id '$id'")
+        if (f.length() > 19L * 1024 * 1024) throw invalid("Clip is ${f.length() / 1_000_000} MB; record a shorter or smaller clip")
+        val bytes = f.readBytes()
+        val r = CameraController.CaptureResult(bytes, 0, 0, camera.activeCameraId, mimeType = "video/mp4")
+        val data = JSONObject()
+            .put("clip_id", id)
+            .put("mime_type", "video/mp4")
+            .put("payload_type", "video/mp4")
+            .put("bytes", bytes.size)
+            .put("payload_follows", true)
+        // Not kept in the history (it would be stored as an image).
+        return Reply(data, r, "AI clip", historyImage = null)
+    }
+
+    /** Exact frames of a recorded clip (one image, or a labelled sheet for several). */
+    private suspend fun doClipFrames(params: JSONObject, timing: Timing): Reply {
+        val id = params.optString("clip_id", "")
+        val arr = params.optJSONArray("at_ms") ?: throw invalid("at_ms is required: [ms, ...]")
+        if (arr.length() !in 1..16) throw invalid("at_ms must have 1..16 entries")
+        val times = (0 until arr.length()).map { arr.getLong(it).coerceAtLeast(0) }
+        val maxDim = params.optInt("max_dimension", 960).coerceIn(160, 1920)
+        val quality = params.optInt("quality", 85).coerceIn(1, 100)
+        val t0 = SystemClock.elapsedRealtime()
+        val frames = clips.frames(id, times, maxDim)
+        timing.captureMs = SystemClock.elapsedRealtime() - t0
+        val image = try {
+            if (frames.size == 1) {
+                val b = frames[0].second
+                val baos = java.io.ByteArrayOutputStream()
+                b.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, baos)
+                CameraController.CaptureResult(baos.toByteArray(), b.width, b.height, camera.activeCameraId)
+            } else {
+                bench.composeSheet(frames.map { it.second }, frames.map { "+${it.first} ms" }, maxOf(maxDim, 1280), quality)
+            }
+        } finally {
+            frames.forEach { it.second.recycle() }
+        }
+        val data = imageMeta(image)
+        data.put("clip_id", id)
+        data.put("at_ms", JSONArray(times))
+        return Reply(data, image, "AI clip frames")
+    }
+
     private suspend fun doTargetSet(params: JSONObject, timing: Timing): Reply {
         val pick: TargetSession.Pick = when {
             params.optBoolean("from_pointing", false) -> TargetSession.Pick.Pointing
@@ -956,6 +1053,9 @@ class AgentCore(
     private suspend fun maybeBlurFaces(params: JSONObject, reply: Reply): Reply {
         val img = reply.image ?: return reply
         if (!ml.wantsBlur(params)) return reply
+        if (img.mimeType == "video/mp4") {
+            throw CameraOpException("PRIVACY_BLUR", "Video cannot be face-blurred; turn 'always blur faces' off to fetch clips")
+        }
         val (jpeg, count) = ml.blurFaces(img.jpeg, 90, png = img.mimeType == "image/png")
         val blurred = img.copy(jpeg = jpeg)
         reply.data.put("faces_blurred", count)
@@ -1379,7 +1479,7 @@ class AgentCore(
         private const val LOG_UPLOAD_BATCH = 200
         const val LOCAL_PREVIEW_MAX = 1600
         private val HAND_WAIT_MODES = setOf("hands_clear", "gesture", "pointing")
-        private val TARGET_ACTIONS = setOf("capture", "preview_frame", "analyze", "burst", "wait_change", "cutout")
+        private val TARGET_ACTIONS = setOf("capture", "preview_frame", "analyze", "burst", "wait_change", "cutout", "clip")
     }
 }
 // placeholder - will use edit instead
