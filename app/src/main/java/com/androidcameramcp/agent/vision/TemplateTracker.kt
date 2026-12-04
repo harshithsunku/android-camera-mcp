@@ -76,11 +76,13 @@ class TemplateTracker(
         if (lost) return TrackState(box, lastScore, "lost")
         val radiusX = max(3f, bw * 0.5f)
         val radiusY = max(3f, bh * 0.5f)
-        val step = max(1f, min(bw, bh) / tw / 2f)
+        val fine = max(1f, min(bw, bh) / tw / 2f)
+        val coarse = fine * 2f
         var best = -2f
         var bestX = bx
         var bestY = by
         var bestS = 1f
+        // Coarse pass over all scales, then a 1-step refinement around the winner.
         for (s in SCALES) {
             val w = bw * s
             val h = bh * s
@@ -101,9 +103,31 @@ class TemplateTracker(
                             bestS = s
                         }
                     }
-                    dx += step
+                    dx += coarse
                 }
-                dy += step
+                dy += coarse
+            }
+        }
+        run {
+            val w = bw * bestS
+            val h = bh * bestS
+            val x0 = bestX
+            val y0 = bestY
+            var y = y0 - coarse
+            while (y <= y0 + coarse) {
+                var x = x0 - coarse
+                while (x <= x0 + coarse) {
+                    if (x >= 0 && y >= 0 && x + w <= frameW && y + h <= frameH) {
+                        val score = ncc(frame, x, y, w, h)
+                        if (score > best) {
+                            best = score
+                            bestX = x
+                            bestY = y
+                        }
+                    }
+                    x += fine
+                }
+                y += fine
             }
         }
         lastScore = best
@@ -188,14 +212,19 @@ class TemplateTracker(
         n.copyInto(template)
     }
 
+    private var scratch = FloatArray(0)
+
     private fun ncc(frame: FloatArray, x: Float, y: Float, w: Float, h: Float): Float {
-        val p = sample(frame, x, y, w, h)
+        val n = tw * th
+        if (scratch.size != n) scratch = FloatArray(n)
+        val p = scratch
+        sampleInto(frame, x, y, w, h, p)
         var mean = 0f
-        for (v in p) mean += v
-        mean /= p.size
+        for (i in 0 until n) mean += p[i]
+        mean /= n
         var dot = 0f
         var norm = 0f
-        for (i in p.indices) {
+        for (i in 0 until n) {
             val d = p[i] - mean
             dot += d * template[i]
             norm += d * d
@@ -205,8 +234,10 @@ class TemplateTracker(
     }
 
     /** Nearest-neighbour sample of a w x h frame region onto the tw x th template grid. */
-    private fun sample(frame: FloatArray, x: Float, y: Float, w: Float, h: Float): FloatArray {
-        val out = FloatArray(tw * th)
+    private fun sample(frame: FloatArray, x: Float, y: Float, w: Float, h: Float): FloatArray =
+        FloatArray(tw * th).also { sampleInto(frame, x, y, w, h, it) }
+
+    private fun sampleInto(frame: FloatArray, x: Float, y: Float, w: Float, h: Float, out: FloatArray) {
         for (j in 0 until th) {
             val fy = (y + (j + 0.5f) * h / th).toInt().coerceIn(0, frameH - 1)
             for (i in 0 until tw) {
@@ -214,7 +245,6 @@ class TemplateTracker(
                 out[j * tw + i] = frame[fy * frameW + fx]
             }
         }
-        return out
     }
 
     /** Zero mean, unit L2 norm. */
