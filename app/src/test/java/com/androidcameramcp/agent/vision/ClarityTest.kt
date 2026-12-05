@@ -136,6 +136,29 @@ class ClarityTest {
     }
 
     @Test
+    fun movedFramesAreFoundAndCanBeTakenBack() {
+        // Static frames: equal noise residuals (values from the POCO F1, ISO 1800).
+        assertEquals(listOf(false, false, false), Clarity.movedFrames(listOf(3.06, 3.07, 3.07), 55.0))
+        // A hand in one frame: its residual jumps.
+        assertEquals(listOf(false, true, false), Clarity.movedFrames(listOf(3.1, 11.0, 3.0), 55.0))
+        // Everything moved a lot (continuous motion): the share-of-contrast rule still catches it.
+        assertEquals(listOf(true, true), Clarity.movedFrames(listOf(20.0, 22.0), 55.0))
+        // A flat scene cannot be judged.
+        assertEquals(listOf(false), Clarity.movedFrames(listOf(9.0), 2.0))
+
+        val w = 4
+        val h = 2
+        val a = IntArray(w * h) { 0xFF102030.toInt() }
+        val b = IntArray(w * h) { 0xFFF0E0D0.toInt() }
+        val acc = Clarity.Accumulator(w, h)
+        acc.add(a, Clarity.Shift(0, 0))
+        acc.add(b, Clarity.Shift(1, 0))
+        acc.remove(b, Clarity.Shift(1, 0))
+        assertEquals(1, acc.frames)
+        assertEquals(a.toList(), acc.result().toList())
+    }
+
+    @Test
     fun uprightRectMapsToTheBuffer() {
         val r = NormRect(0.1f, 0.2f, 0.3f, 0.4f)
         val b90 = RoiMapper.uprightRectToBuffer(r, 90)

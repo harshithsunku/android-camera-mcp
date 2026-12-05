@@ -27,8 +27,9 @@ import kotlin.math.sqrt
  * Clearer stills of a small region (camera_capture options):
  * - focus_on_crop: one AF + AE scan at the crop centre before the shot, then
  *   the previous focus mode is put back;
- * - ensure_sharp: compare the still's focus measure with the live frame's,
- *   refocus and shoot again (up to 3 shots) when the still came out blurred;
+ * - ensure_sharp: focus on the crop (unless the user set the focus), then
+ *   shoot until two stills agree on the focus measure (max 3) and keep the
+ *   sharpest; disagreement means vibration or motion;
  * - stack: N stills, drop the blurred ones, align (translation) and average
  *   them. Noise falls by about sqrt(N) on a static scene: small print, LEDs
  *   and markings in poor light. No generative "super resolution": it would
@@ -63,7 +64,9 @@ class ClarityOps(private val camera: CameraController) {
         }
 
         try {
-            if (opts.focusOnCrop) {
+            // ensure_sharp also focuses on the crop, unless the user chose the focus.
+            val userFocus = explicitFocus || before.mode == "manual" || (before.mode == "auto" && before.point != null)
+            if (opts.focusOnCrop || (opts.ensureSharp && !userFocus)) {
                 info.put(
                     "focus_on_crop",
                     when {
@@ -78,7 +81,7 @@ class ClarityOps(private val camera: CameraController) {
             }
             val result = when {
                 opts.stack > 1 -> stack(opts.stack, quality, maxWidth, maxHeight, c, info)
-                opts.ensureSharp -> sharpest(quality, maxWidth, maxHeight, c, info) { refocus() }
+                opts.ensureSharp -> sharpest(quality, maxWidth, maxHeight, c, info)
                 else -> camera.capture(quality, maxWidth, maxHeight, c)
             }
             if (focusChanged) info.put("focus_restored", before.mode)
@@ -98,65 +101,43 @@ class ClarityOps(private val camera: CameraController) {
 
     // ---- ensure_sharp ----
 
+    /**
+     * Shoot until two stills agree on the focus measure (at most
+     * [MAX_SHARP_ATTEMPTS]) and keep the sharpest. Stills are only compared
+     * with stills: a live video frame is far noisier in dim light, and noise
+     * reads as detail. Disagreement means vibration or motion blur.
+     */
     private suspend fun sharpest(
         quality: Int,
         maxWidth: Int?,
         maxHeight: Int?,
         crop: CameraController.CropRect?,
         info: JSONObject,
-        refocus: suspend () -> JSONObject?,
     ): CameraController.CaptureResult {
-        // Reference: the same region of a live frame (the stream keeps focusing).
-        val reference = try {
-            val bmp = camera.grabBitmap(4096, crop)
-            withContext(Dispatchers.Default) {
-                try {
-                    val side = min(SCORE_SIDE, max(bmp.width, bmp.height))
-                    side to score(bmp, side)
-                } finally {
-                    bmp.recycle()
-                }
-            }
-        } catch (e: CameraOpException) {
-            null
-        }
-        val side = reference?.first ?: SCORE_SIDE
-        val ref = reference?.second
-        val scores = JSONArray()
-        var best: CameraController.RawStill? = null
-        var bestScore = -1.0
+        val shots = ArrayList<Pair<CameraController.RawStill, Clarity.Score>>()
         var captureMs = 0L
-        var accepted = false
-        var attempts = 0
-        while (attempts < MAX_SHARP_ATTEMPTS) {
-            if (attempts > 0) refocus()
+        var steady = false
+        while (shots.size < MAX_SHARP_ATTEMPTS) {
             val raw = camera.captureRaw()
             captureMs += raw.captureMs
-            attempts++
-            val s = withContext(Dispatchers.Default) { stillScore(raw, crop, side) }
-            scores.put(round3(s.value))
-            if (s.value > bestScore) {
-                best = raw
-                bestScore = s.value
+            val s = withContext(Dispatchers.Default) { stillScore(raw, crop, SCORE_SIDE) }
+            steady = s.flat || shots.any { (_, o) ->
+                o.flat || min(o.value, s.value) >= AGREE_RATIO * max(o.value, s.value)
             }
-            accepted = when {
-                s.flat || ref?.flat == true -> true
-                ref != null -> s.value >= SHARP_RATIO * ref.value
-                else -> attempts >= 2 // no live reference: keep the sharper of two
-            }
-            if (accepted) break
+            shots += raw to s
+            if (steady) break
         }
+        val best = shots.indices.maxByOrNull { shots[it].second.value } ?: 0
         info.put(
             "ensure_sharp",
             JSONObject()
-                .put("attempts", attempts)
-                .put("scores", scores)
-                .put("reference", ref?.let { round3(it.value) } ?: JSONObject.NULL)
-                .put("sharp", accepted || ref == null)
-                .put("note", if (ref == null) "no live frame to compare with; kept the sharper still" else
-                    "score = still focus measure; reference = live frame of the same region"),
+                .put("attempts", shots.size)
+                .put("scores", JSONArray(shots.map { round3(it.second.value) }))
+                .put("kept", best + 1)
+                .put("steady", steady)
+                .put("flat", shots[best].second.flat),
         )
-        val out = camera.encodeStill(best!!, quality, maxWidth, maxHeight, crop)
+        val out = camera.encodeStill(shots[best].first, quality, maxWidth, maxHeight, crop)
         return out.copy(captureMs = captureMs)
     }
 
@@ -221,6 +202,7 @@ class ClarityOps(private val camera: CameraController) {
         acc.add(refArgb, Clarity.Shift(0, 0))
         val radius = (max(tw, th) * 0.03).roundToInt().coerceIn(8, 64)
         val status = arrayOfNulls<JSONObject>(raws.size)
+        val aligned = ArrayList<Pair<Int, Clarity.Shift>>()
         status[bestIdx] = JSONObject().put("used", true).put("reference", true)
         for (i in raws.indices) {
             if (i == bestIdx) continue
@@ -234,15 +216,20 @@ class ClarityOps(private val camera: CameraController) {
             }
             val argb = decodeArgb(raws[i].jpeg, rect, sample, tw, th)
             val shift = Clarity.align(refLuma, Clarity.luma(argb), tw, th, radius)
-            val moved = contrast >= Clarity.FLAT_STD && shift.residual > MOVED_RATIO * contrast
             status[i] = JSONObject()
-                .put("used", !moved)
+                .put("used", true)
                 .put("shift", JSONArray().put(shift.dx).put(shift.dy))
                 .put("residual", round3(shift.residual))
-            if (moved) {
-                status[i]!!.put("why", "scene moved")
-            } else {
-                acc.add(argb, shift)
+            acc.add(argb, shift)
+            aligned += i to shift
+        }
+        // Take frames where the scene moved back out (decoded again: holding
+        // every frame's pixels would cost too much memory).
+        val moved = Clarity.movedFrames(aligned.map { it.second.residual }, contrast)
+        aligned.forEachIndexed { k, (i, shift) ->
+            if (moved[k]) {
+                acc.remove(decodeArgb(raws[i].jpeg, rect, sample, tw, th), shift)
+                status[i]!!.put("used", false).put("why", "scene moved")
             }
         }
         raws.indices.forEach { i -> frames.put(status[i]!!.put("score", round3(scores[i].value))) }
@@ -356,12 +343,10 @@ class ClarityOps(private val camera: CameraController) {
         /** Long edge used to compare focus between frames. */
         const val SCORE_SIDE = 384
         const val MAX_SHARP_ATTEMPTS = 3
-        /** A still is accepted when its focus measure reaches this share of the live frame's. */
-        const val SHARP_RATIO = 0.6
+        /** Two stills "agree" when the lower focus measure is at least this share of the higher. */
+        const val AGREE_RATIO = 0.85
         /** Stack frames below this share of the sharpest frame's focus measure are dropped. */
         const val KEEP_RATIO = 0.75
-        /** A frame whose aligned difference exceeds this share of the scene contrast moved: dropped. */
-        const val MOVED_RATIO = 0.5
         /** Memory bound for stacking (~7 bytes a pixel of sums plus working planes). */
         const val STACK_MAX_PIXELS = 6_000_000
         const val MAX_STACK = 8

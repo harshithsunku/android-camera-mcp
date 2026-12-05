@@ -125,6 +125,27 @@ object Clarity {
         return best
     }
 
+    /**
+     * Which aligned frames show a moved scene (a hand, a moving part), from
+     * their residual (mean abs difference to the reference after alignment)
+     * and the reference [contrast] (mean abs deviation). A static frame's
+     * residual is just noise and about equal across frames; a frame is
+     * "moved" when its residual is well above the quietest frame's, or a
+     * large share of the contrast. Flat scenes never count as moved.
+     */
+    fun movedFrames(residuals: List<Double>, contrast: Double): List<Boolean> {
+        if (residuals.isEmpty() || contrast < FLAT_STD) return residuals.map { false }
+        val base = residuals.minOrNull()!!
+        return residuals.map { r ->
+            r > MOVED_SHARE * contrast || (residuals.size >= 2 && r > MOVED_FACTOR * base + MOVED_SLACK)
+        }
+    }
+
+    /** See [movedFrames]. */
+    const val MOVED_SHARE = 0.25
+    const val MOVED_FACTOR = 2.0
+    const val MOVED_SLACK = 2.0
+
     /** Mean absolute deviation of a plane from its mean (a contrast measure in luma levels). */
     fun meanAbsDeviation(l: FloatArray, w: Int, h: Int): Double {
         val n = w * h
@@ -243,6 +264,28 @@ object Clarity {
         companion object {
             /** 127 * 255 still fits in a Short. */
             const val MAX_FRAMES = 127
+        }
+
+        /** Take back a frame added with [add] (same pixels, same shift). */
+        fun remove(argb: IntArray, shift: Shift) {
+            require(argb.size >= w * h && frames > 0)
+            for (y in 0 until h) {
+                val sy = y + shift.dy
+                if (sy < 0 || sy >= h) continue
+                val srcRow = sy * w
+                val dstRow = y * w
+                for (x in 0 until w) {
+                    val sx = x + shift.dx
+                    if (sx < 0 || sx >= w) continue
+                    val p = argb[srcRow + sx]
+                    val i = dstRow + x
+                    r[i] = (r[i] - ((p shr 16) and 0xFF)).toShort()
+                    g[i] = (g[i] - ((p shr 8) and 0xFF)).toShort()
+                    b[i] = (b[i] - (p and 0xFF)).toShort()
+                    n[i]--
+                }
+            }
+            frames--
         }
 
         /** Rounded average; a pixel no frame covered is black. */

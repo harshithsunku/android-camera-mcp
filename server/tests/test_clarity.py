@@ -47,10 +47,10 @@ def test_clarity_options_reach_the_phone_and_are_summarised():
 
 
 def test_ensure_sharp_note_flags_blur():
-    data = {"clarity": {"ensure_sharp": {"attempts": 3, "scores": [0.2, 0.25, 0.22], "reference": 0.9, "sharp": False}}}
+    data = {"clarity": {"ensure_sharp": {"attempts": 3, "scores": [0.12, 0.2, 0.15], "kept": 2, "steady": False, "flat": False}}}
     b = CaptureBackend(["clarity"], data)
     text = _call(b, "camera_capture", {"device_id": "d", "ensure_sharp": True})
-    assert "sharpness [0.2, 0.25, 0.22] vs live 0.9 in 3 shot(s)" in text and "still looks blurred" in text
+    assert "kept shot 2 of 3 (sharpness [0.12, 0.2, 0.15])" in text and "vibration or motion" in text
     assert "stack" not in b.captures[0] and "focus_on_crop" not in b.captures[0]
 
 

@@ -258,11 +258,11 @@ def _clarity_note(clarity: Any) -> str:
             parts.append("focused on the crop" + ("" if focus.get("focused", True) else " (AF did not confirm focus)"))
     sharp = clarity.get("ensure_sharp")
     if isinstance(sharp, dict) and "attempts" in sharp:
-        ref = sharp.get("reference")
-        text = f"sharpness {sharp.get('scores')}" + (f" vs live {ref}" if ref is not None else "")
-        text += f" in {sharp['attempts']} shot(s)"
-        if not sharp.get("sharp", True):
-            text += " — still looks blurred: steady the phone, add light or move the camera"
+        text = f"kept shot {sharp.get('kept')} of {sharp['attempts']} (sharpness {sharp.get('scores')})"
+        if sharp.get("flat"):
+            text += ", region has too little texture to judge focus"
+        elif not sharp.get("steady", True):
+            text += " — sharpness varied between shots (vibration or motion): steady the phone, or use stack"
         parts.append(text)
     stack = clarity.get("stack")
     if isinstance(stack, dict):
@@ -930,11 +930,12 @@ def create_mcp_server(
         isolate=true also removes the background (transparent PNG cut-out).
         Clarity for small text and markings (phone app with "clarity"):
         focus_on_crop=true runs one AF+AE scan at the crop centre first (the
-        previous focus mode returns afterwards); ensure_sharp=true compares
-        the still with the live frame and refocuses + retakes (max 3 shots)
-        if it came out blurred; stack=2..8 averages that many stills (blurred
-        or moved ones dropped, aligned): less noise in poor light, static
-        scene only, ~0.5-1 s per still.
+        previous focus mode returns afterwards); ensure_sharp=true also
+        focuses on the crop (unless you set the focus), then shoots until two
+        stills agree on sharpness (max 3) and keeps the sharpest;
+        stack=2..8 averages that many stills (blurred or moved ones dropped,
+        aligned): much less noise in poor light, static scene only, ~1 s per
+        still; combine with focus_on_crop.
         """
         params = {key: value for key, value in locals().items() if value is not None}
         gate = await _missing_feature(device_id, "privacy_blur") if privacy_blur else None
