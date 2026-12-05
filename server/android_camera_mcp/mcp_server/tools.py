@@ -24,7 +24,7 @@ import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ImageContent, TextContent
@@ -50,68 +50,119 @@ logger = logging.getLogger("mcp_camera")
 DEFAULT_MAX_DIMENSION = 1600
 PREVIEW_MAX_DIMENSION = 640
 
-INSTRUCTIONS = """\
-Control Android phones acting as remote cameras on the local network.
+_CORE_STEPS = [
+    "Call camera_list first to get the device_id.",
+    "Call ONE camera tool at a time and wait for its result. Look at the returned\n"
+    "   image before deciding the next action; do not fire captures in parallel or\n"
+    "   in a loop.",
+    "Calls for the same phone are queued in order and a capture that comes too\n"
+    "   early waits for the ~1.5 s cooldown, so you never need to retry for pacing.\n"
+    "   RATE_LIMITED only means several calls are already queued: wait for them.",
+    "camera_preview gives a fast low-resolution frame for framing checks.\n"
+    "   camera_capture gives a full-quality still. To inspect a region without\n"
+    "   transferring a huge image: preview -> choose crop_x/y/w/h (0..1) ->\n"
+    "   camera_capture with those crop_* and max_dimension=1600. The phone crops\n"
+    "   before upload. zoom_ratio zooms the optics/digital FOV first; crop zooms\n"
+    "   further into the resulting frame.",
+    "Capture/preview with grid=\"auto\", read the cell labels and reported\n"
+    "   grid=COLSxROWS, then camera_capture(crop_cell=\"C4\", grid=\"<same COLSxROWS>\",\n"
+    "   max_dimension=1600). The phone crops before uploading the close-up.",
+    "Prefer camera_analyze first when you need text, meter readings, labels or\n"
+    "   barcodes: OCR and barcodes run on the phone and return JSON (boxes + text)\n"
+    "   with no large image. Use the returned crop boxes with camera_capture.\n"
+    "   stats.exposure / stats.focus tell you whether to enable torch or refocus.",
+    "LEDs, LCD/OLED screens and instruments: auto exposure blows out bright\n"
+    "   LEDs and screens flicker. If the camera lists manual_exposure, use\n"
+    "   camera_set_exposure(iso=100, exposure_time_ms=2..10) for LEDs and\n"
+    "   antibanding=\"50hz\"/\"60hz\" (mains frequency) against flicker; camera_status\n"
+    "   shows what auto exposure chose under settings.measured. To read one\n"
+    "   component, focus on it: camera_set_focus(x=..., y=...) (focus_point) or\n"
+    "   focus_x/focus_y on camera_capture. Return with mode=\"auto\" /\n"
+    "   camera_set_focus(\"continuous\").",
+    "To watch a scene over time: camera_stream_start, then camera_stream_frame\n"
+    "   (pass after_sequence from the previous frame to get a newer one), then\n"
+    "   camera_stream_stop. A stream also stops by itself after duration_s, or when\n"
+    "   no frame was requested for idle_timeout_s.",
+    "On DEVICE_OFFLINE, REQUEST_TIMEOUT or GATEWAY_UNAVAILABLE: wait a few\n"
+    "   seconds and call camera_list before retrying once. Do not loop.",
+    "Controls not listed for the active camera return UNSUPPORTED_CONTROL.",
+]
 
-Workflow:
-1. Call camera_list first to get the device_id.
-2. Call ONE camera tool at a time and wait for its result. Look at the returned
-   image before deciding the next action; do not fire captures in parallel or
-   in a loop.
-3. Calls for the same phone are queued in order and a capture that comes too
-   early waits for the ~1.5 s cooldown, so you never need to retry for pacing.
-   RATE_LIMITED only means several calls are already queued: wait for them.
-4. camera_preview gives a fast low-resolution frame for framing checks.
-   camera_capture gives a full-quality still. To inspect a region without
-   transferring a huge image: preview → choose crop_x/y/w/h (0..1) →
-   camera_capture with those crop_* and max_dimension=1600. The phone crops
-   before upload. zoom_ratio zooms the optics/digital FOV first; crop zooms
-   further into the resulting frame.
-   For several close-ups of one instant, take camera_capture(keep=true) once,
-   then camera_zoom(capture_id=..., crop_cell=...) repeatedly; use tiles to
-   read a whole board from that same capture.
-8. Prefer camera_analyze first when you need text, meter readings, labels or
-   barcodes: OCR and barcodes run on the phone and return JSON (boxes + text)
-   with no large image. Use the returned crop boxes with camera_capture.
-   stats.exposure / stats.focus tell you whether to enable torch or refocus.
-5. To watch a scene over time: camera_stream_start, then camera_stream_frame
-   (pass after_sequence from the previous frame to get a newer one), then
-   camera_stream_stop. A stream also stops by itself after duration_s, or when
-   no frame was requested for idle_timeout_s.
-6. On DEVICE_OFFLINE, REQUEST_TIMEOUT or GATEWAY_UNAVAILABLE: wait a few
-   seconds and call camera_list before retrying once. Do not loop.
-7. Controls not listed for the active camera return UNSUPPORTED_CONTROL.
-9. LEDs, LCD/OLED screens and instruments: auto exposure blows out bright
-   LEDs and screens flicker. If the camera lists manual_exposure, use
-   camera_set_exposure(iso=100, exposure_time_ms=2..10) for LEDs and
-   antibanding="50hz"/"60hz" (mains frequency) against flicker; camera_status
-   shows what auto exposure chose under settings.measured. To read one
-   component, focus on it: camera_set_focus(x=..., y=...) (focus_point) or
-   focus_x/focus_y on camera_capture. Return with mode="auto" /
-   camera_set_focus("continuous").
-10. Capture/preview with grid="auto", read the cell labels and reported
-    grid=COLSxROWS, then camera_capture(crop_cell="C4", grid="<same COLSxROWS>",
-    max_dimension=1600). The phone crops before uploading the close-up.
-11. Save a repeatable camera setup with camera_view_save(name="mcu_pins") after
-    setting lens, zoom, focus and exposure. Later use camera_capture(view="mcu_pins");
-    check its match score and re-aim or refresh the reference if the rig moved.
-12. Things that change over time — do not judge them from single photos:
-    camera_probe for LEDs (blink Hz, duty, colour, on/off; ~30 fps on the
-    phone, numbers only), camera_burst for motion (one contact sheet),
-    camera_wait to block until a region changes or the scene is still.
-13. Optional on-device AI (camera_ml; off by default, enable per model):
-    camera_analyze(detect=["hands","faces","objects"]), camera_cutout (isolate
-    one object), camera_wait(mode="hands_clear"|"gesture"|"pointing"), and
-    privacy_blur=true to pixelate faces before an image leaves the phone.
-14. To focus on ONE object in a cluttered scene: camera_target_set(box=... or
-    a point/label/pointing) once; the phone keeps tracking it. Then use
-    target=true on camera_capture (isolate=true removes the background),
-    camera_preview, camera_analyze, camera_burst (follows it while it moves)
-    and camera_wait; camera_target_status reports where it is and how it moves.
-15. Motion over seconds: camera_clip(seconds=3) records an MP4 (save_to for the
-    human) and returns a keyframe sheet; camera_clip_frames(clip_id, at_ms=[..])
-    shows exact moments.
-"""
+_TOOLSET_STEPS = {
+    "bench": [
+        "Things that change over time - do not judge them from single photos:\n"
+        "   camera_probe for LEDs (blink Hz, duty, colour, on/off; ~30 fps on the\n"
+        "   phone, numbers only), camera_burst for motion (one contact sheet),\n"
+        "   camera_wait to block until a region changes or the scene is still.",
+        "For several close-ups of one instant, take camera_capture(keep=true) once,\n"
+        "   then camera_zoom(capture_id=..., crop_cell=...) repeatedly; use tiles to\n"
+        "   read a whole board from that same capture.",
+    ],
+    "views": [
+        "Save a repeatable camera setup with camera_view_save(name=\"mcu_pins\") after\n"
+        "   setting lens, zoom, focus and exposure. Later use camera_capture(view=\"mcu_pins\");\n"
+        "   check its match score and re-aim or refresh the reference if the rig moved.",
+    ],
+    "ai": [
+        "Optional on-device AI (camera_ml; off by default, enable per model):\n"
+        "   camera_analyze(detect=[\"hands\",\"faces\",\"objects\"]), camera_cutout (isolate\n"
+        "   one object), camera_wait(mode=\"hands_clear\"|\"gesture\"|\"pointing\"), and\n"
+        "   privacy_blur=true to pixelate faces before an image leaves the phone.",
+    ],
+    "target": [
+        "To focus on ONE object in a cluttered scene: camera_target_set(box=... or\n"
+        "   a point/label/pointing) once; the phone keeps tracking it. Then use\n"
+        "   target=true on camera_capture (isolate=true removes the background),\n"
+        "   camera_preview, camera_analyze, camera_burst (follows it while it moves)\n"
+        "   and camera_wait; camera_target_status reports where it is and how it moves.",
+    ],
+    "clips": [
+        "Motion over seconds: camera_clip(seconds=3) records an MP4 (save_to for the\n"
+        "   human) and returns a keyframe sheet; camera_clip_frames(clip_id, at_ms=[..])\n"
+        "   shows exact moments.",
+    ],
+}
+
+# Which MCP tools belong to which toolset. "core" is the original tool set.
+TOOLSETS: Dict[str, Tuple[str, ...]] = {
+    "core": (
+        "camera_list", "camera_info", "camera_status", "camera_capture", "camera_preview",
+        "camera_analyze", "camera_stream_start", "camera_stream_frame", "camera_stream_stop",
+        "camera_set_zoom", "camera_set_torch", "camera_set_flash", "camera_set_focus",
+        "camera_set_exposure", "camera_select_lens",
+    ),
+    "bench": ("camera_probe", "camera_burst", "camera_wait", "camera_zoom"),
+    "views": ("camera_view_save", "camera_view_list", "camera_view_delete", "camera_view_apply"),
+    "ai": ("camera_ml", "camera_cutout"),
+    "target": ("camera_target_set", "camera_target_status", "camera_target_clear"),
+    "clips": ("camera_clip", "camera_clip_frames"),
+}
+
+
+def parse_toolsets(spec: Optional[str]) -> Set[str]:
+    """'core,bench' -> {'core','bench'}; None / '' / 'all' -> every toolset.
+    core is always included."""
+    if spec is None or not spec.strip() or spec.strip().lower() == "all":
+        return set(TOOLSETS)
+    wanted = {part.strip().lower() for part in spec.split(",") if part.strip()}
+    unknown = wanted - set(TOOLSETS)
+    if unknown:
+        raise ValueError(f"unknown toolsets {sorted(unknown)}; choose from {sorted(TOOLSETS)} or 'all'")
+    return wanted | {"core"}
+
+
+def build_instructions(toolsets: Optional[Iterable[str]] = None) -> str:
+    enabled = set(TOOLSETS) if toolsets is None else set(toolsets)
+    steps = list(_CORE_STEPS)
+    for name in ("bench", "views", "ai", "target", "clips"):
+        if name in enabled:
+            steps += _TOOLSET_STEPS[name]
+    lines = ["Control Android phones acting as remote cameras on the local network.", "", "Workflow:"]
+    lines += [f"{i}. {step}" for i, step in enumerate(steps, start=1)]
+    return "\n".join(lines) + "\n"
+
+
+INSTRUCTIONS = build_instructions()
 
 
 def _err_text(result: Dict[str, Any]) -> str:
@@ -324,8 +375,10 @@ def _trace(tool: str, device_id: Optional[str], t0: float, result: Any = None, e
 def create_mcp_server(
     backend: Any, archive: CaptureArchive | None = None, save_root: Path | None = None,
     views_dir: Path | None = None,
+    toolsets: Optional[Iterable[str]] = None,
 ) -> FastMCP:
-    mcp = FastMCP("android-camera", instructions=INSTRUCTIONS)
+    enabled = set(TOOLSETS) if toolsets is None else (set(toolsets) | {"core"})
+    mcp = FastMCP("android-camera", instructions=build_instructions(enabled))
     view_store = ViewStore(
         views_dir if views_dir is not None else Path(
             os.environ.get("ANDROID_CAMERA_MCP_VIEWS_DIR") or "~/.android-camera-mcp/views"
@@ -1487,5 +1540,12 @@ def create_mcp_server(
     register_zoom_tools(mcp, backend, **helpers)
     register_target_tools(mcp, backend, **helpers)
     register_clip_tools(mcp, backend, **helpers)
-    register_prompts(mcp)
+    if enabled & {"bench", "views", "ai", "target"}:
+        register_prompts(mcp)
+    # Drop tools of toolsets that are not enabled (smaller tool list = less
+    # context for every agent session).
+    for name, tools in TOOLSETS.items():
+        if name not in enabled:
+            for tool in tools:
+                mcp.remove_tool(tool)
     return mcp
