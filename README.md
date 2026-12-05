@@ -13,7 +13,7 @@
 
 **Turn any Android phone into a private, LAN-first remote camera for AI agents via the Model Context Protocol (MCP).**
 
-Android Camera MCP connects a **Kotlin / CameraX Android foreground service agent** to a decoupled **Python asyncio Camera Gateway** and **MCP Server**, giving multimodal AI assistants such as **Antigravity**, **Claude Desktop / Claude Code**, **Cursor**, **Kiro**, and custom LLM agents real-world visual perception, offline on-device ML Kit OCR/barcodes, and hardware camera controls (snapshot capture, phone-side ROI crop, optical/digital zoom, lens switching, torch, flash, autofocus/manual focus, and exposure compensation) over your local network — with zero cloud dependency.
+Android Camera MCP connects a **Kotlin / CameraX Android foreground service agent** to a decoupled **Python asyncio Camera Gateway** and **MCP Server**, giving multimodal AI assistants such as **Antigravity**, **Claude Desktop / Claude Code**, **Cursor**, **Kiro**, and custom LLM agents real-world visual perception, offline on-device ML Kit OCR/barcodes, and hardware camera controls (snapshot capture, phone-side ROI crop, optical/digital zoom, lens switching, torch, flash, autofocus/manual focus, and exposure compensation) over your local network. Optional on-device AI models need a one-time verified download.
 
 [Guide Site](https://sinhsac.github.io/android-camera-mcp/) · [PyPI](https://pypi.org/project/android-camera-mcp/) · [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.sinhsac%2Fandroid-camera-mcp/versions/latest) · [Screenshots](#android-app-screenshots) · [Download APK](https://github.com/sinhsac/android-camera-mcp/releases) · [Quick Start](#quick-start) · [MCP Tools](#available-mcp-tools) · [Documentation](#documentation)
 
@@ -36,6 +36,12 @@ Android Camera MCP connects a **Kotlin / CameraX Android foreground service agen
 - **Phone log upload**: unsynced SQLite rows are pushed to the gateway (`~/.android-camera-mcp/device-logs/`).
 - **4-Tab Android UI & Configurable AI Capture History**: Dedicated **Camera**, **History**, **Logs**, and **Settings** tabs. Automatically records AI captures, previews, ML Kit analyses, and camera controls on-device (default **200** recent operations, configurable `10–2000` in Settings) with full-resolution viewer, Share, Save to Photos, and one-tap jump to matching request logs.
 - **One-Scan APK Releases**: Every build is compiled and tested in GitHub Actions with an auto-generated **QR code**, SHA-256 checksum, and Release Notes.
+
+---
+
+## Bench Eyes
+
+Mount a phone over an electronics or robotics bench and give an agent eyes for LEDs, screens, wiring and moving parts. `camera_probe` measures blink rate, duty and colour; `camera_wait` watches for a change or a clear, still scene; `camera_burst` shows motion as a timed sheet. Select one object with `camera_target_set`, follow it across captures, cut it out with `camera_cutout`, or record a short MP4 with `camera_clip` and inspect keyframes. For small print, `camera_capture` can focus on the crop, retake a blurred still, or average several stills to cut noise. Optional on-device models add hand gestures, object detection, segmentation and face blur; availability and speed depend on the phone, and models start off until enabled.
 
 ---
 
@@ -177,10 +183,20 @@ The MCP server exposes camera tools via `FastMCP`:
 | **Discovery** | `camera_list` | List connected Android agents, online/stale status, active camera, lenses, stream, battery/thermal | — |
 | **Discovery** | `camera_info` | Inspect per-camera capabilities (zoom/EV ranges, flash, manual focus), features, queue and pending commands | `device_id` |
 | **Discovery** | `camera_status` | Live phone state: idle/capturing/streaming, battery, temperature, thermal status, uptime | `device_id` |
-| **Analysis** | `camera_analyze` | Offline on-device ML Kit OCR, QR/barcodes, and exposure/focus hints (compact JSON + normalized crop boxes, no large JPEG by default) | `device_id`, `max_dimension`, `still`, `include_image`, `ocr`, `barcodes`, `stats`, `crop_x/y/w/h`, `crop_cell`, `view`, `save_to`, `overwrite` |
-| **Capture** | `camera_capture` | Capture an upright JPEG still (`1600px` long edge default; `0` = full sensor) with presets and phone-side ROI crop; `keep=true` caches the full JPEG and returns a display copy plus `capture_id` | `device_id`, `camera_id`, `max_dimension`, `width`, `height`, `jpeg_quality`, `zoom_ratio`, `torch`, `flash_mode`, `focus_mode`, `exposure_compensation`, `preset`, `crop_x/y/w/h`, `grid`, `crop_cell`, `view`, `focus_x/y`, `keep`, `save_to`, `overwrite` |
+| **Analysis** | `camera_analyze` | Offline OCR, QR/barcodes, exposure/focus hints and optional model detections; no large JPEG by default | `device_id`, `max_dimension`, `still`, `include_image`, `ocr`, `barcodes`, `stats`, `detect`, `privacy_blur`, `target`, `crop_x/y/w/h`, `crop_cell`, `view`, `save_to`, `overwrite` |
+| **Capture** | `camera_capture` | Upright still with presets and phone-side ROI; `keep=true` caches the full JPEG and returns `capture_id` | `device_id`, `camera_id`, `max_dimension`, `width`, `height`, `jpeg_quality`, `zoom_ratio`, `torch`, `flash_mode`, `focus_mode`, `exposure_compensation`, `preset`, `crop_x/y/w/h`, `grid`, `crop_cell`, `view`, `focus_x/y`, `privacy_blur`, `keep`, `target`, `isolate`, `target_margin`, `focus_on_crop`, `ensure_sharp`, `stack`, `save_to`, `overwrite` |
 | **Capture** | `camera_zoom` | Crop or tile one kept full-resolution still without another shutter; save a zoom or the original | `capture_id`, `crop_x/y/w/h`, `crop_cell`, `grid`, `tiles`, `max_dimension`, `jpeg_quality`, `save_to`, `overwrite`, `save_original` |
-| **Capture** | `camera_preview` | Fast low-resolution frame from the live feed (`640px` default) with optional ROI crop for framing checks | `device_id`, `max_dimension`, `jpeg_quality`, `crop_x/y/w/h`, `grid`, `crop_cell`, `view`, `save_to`, `overwrite` |
+| **Capture** | `camera_preview` | Fast low-resolution frame from the live feed (`640px` default) with optional ROI crop for framing checks | `device_id`, `max_dimension`, `jpeg_quality`, `crop_x/y/w/h`, `grid`, `crop_cell`, `view`, `privacy_blur`, `target`, `target_margin`, `save_to`, `overwrite` |
+| **Bench** | `camera_probe` | Measure LED state, colour, blink frequency and duty without an image transfer | `device_id`, `regions`, `duration_s`, `grid`, `min_contrast`, `series` |
+| **Bench** | `camera_burst` | Timed live frames in one labelled JPEG contact sheet | `device_id`, `frames`, `fps`, `max_dimension`, `jpeg_quality`, `crop_x/y/w/h`, `crop_cell`, `grid`, `privacy_blur`, `target`, `save_to`, `overwrite` |
+| **Bench** | `camera_wait` | Wait for a changed or stable scene, clear hands, gesture or pointing | `device_id`, `mode`, `x/y/w/h`, `crop_cell`, `grid`, `threshold`, `stable_s`, `timeout_s`, `include_image`, `max_dimension`, `gesture`, `privacy_blur`, `target`, `save_to`, `overwrite` |
+| **AI** | `camera_ml` | Inspect, download, enable, benchmark, disable or delete optional models; set always-on face blur | `device_id`, `action`, `model`, `enabled` |
+| **AI** | `camera_cutout` | Isolate one selected object; transparent PNG or JPEG background | `device_id`, `x/y`, `cell`, `box`, `box_cell`, `label`, `from_pointing`, `target`, `grid`, `background`, `tight`, `crop_x/y/w/h`, `max_dimension`, `feather_px`, `refine`, `still`, `privacy_blur`, `save_to`, `overwrite` |
+| **Target** | `camera_target_set` | Select and track one object with a box, point, label or human pointing | `device_id`, `box`, `box_cell`, `x/y`, `cell`, `label`, `from_pointing`, `grid`, `follow_focus`, `resegment`, `include_image` |
+| **Target** | `camera_target_status` | Read target box, confidence, movement and trajectory; optional outlined frame | `device_id`, `include_image` |
+| **Target** | `camera_target_clear` | Stop tracking | `device_id` |
+| **Clips** | `camera_clip` | Record MP4 for a human and return a timed keyframe sheet for the agent | `device_id`, `seconds`, `fps`, `max_dimension`, `keyframes`, `crop_x/y/w/h`, `crop_cell`, `grid`, `target`, `save_to`, `overwrite` |
+| **Clips** | `camera_clip_frames` | Retrieve exact frames from a recent clip | `device_id`, `clip_id`, `at_ms`, `max_dimension` |
 | **Views** | `camera_view_save` | Save lens, zoom, focus, exposure, torch, crop and scene reference | `device_id`, `name`, `note`, `crop_x/y/w/h`, `crop_cell`, `grid`, `refresh` |
 | **Views** | `camera_view_list` | List saved views for a device | `device_id` |
 | **Views** | `camera_view_apply` | Apply a saved setup without an image | `device_id`, `name` |
@@ -200,10 +216,12 @@ The MCP server exposes camera tools via `FastMCP`:
 | Command | Options | Description |
 | :--- | :--- | :--- |
 | `android-camera-mcp gateway` | `--host 0.0.0.0`, `--port 8765`, `--api-host 127.0.0.1`, `--api-port 8766`, `--min-capture-interval 1.5`, `--max-queue 4`, `--no-mdns`, `--log-file PATH`, `-v` | Run the persistent TCP device gateway and local control API |
-| `android-camera-mcp mcp` | `--api-host 127.0.0.1`, `--api-port 8766`, `--archive [DIR]`, `--log-file PATH`, `-v` | Run the MCP `stdio` server (default subcommand when invoked as `android-camera-mcp` or `uvx android-camera-mcp`) |
+| `android-camera-mcp mcp` | `--api-host 127.0.0.1`, `--api-port 8766`, `--archive [DIR]`, `--toolsets core,bench,...`, `--log-file PATH`, `-v` | Run the MCP `stdio` server (default subcommand when invoked as `android-camera-mcp` or `uvx android-camera-mcp`) |
 | `android-camera-mcp --version` | `-V` / `--version` | Print installed package version |
 
 > Optional environment variables: `ANDROID_CAMERA_API_HOST` (default `127.0.0.1`) and `ANDROID_CAMERA_API_PORT` (default `8766`). When running from a source checkout, `python main.py ...` remains fully supported.
+
+`--toolsets` selects `core`, `bench`, `views`, `ai`, `target` and/or `clips` (default `all`; `core` always included). `ANDROID_CAMERA_MCP_TOOLSETS` sets the same choice when the CLI option is absent. All 30 tools cost about 9.1k context tokens; `core` alone is about 4.1k. `--archive` without a directory stores dated captures under `~/.android-camera-mcp/captures`; `--archive DIR` chooses a location. `ANDROID_CAMERA_MCP_ARCHIVE=1`, `true` or a directory path also enables it; the CLI value wins. See [MCP tools](docs/MCP_TOOLS.md) for parameters and saving rules.
 
 ### Pacing & Error Handling
 - **Queue, not reject**: calls for one phone run one at a time in arrival order; a capture within ~1.5s of the previous one waits for the cooldown. Only more than 4 waiting calls return `RATE_LIMITED`.
@@ -234,6 +252,7 @@ The Android agent and Camera Gateway communicate over persistent TCP (`:8765`) w
 +-----------------------+------------------+----------------------------+
   Kind 0x01 = UTF-8 JSON control frame (register, heartbeat/ack, command, response)
   Kind 0x02 = Raw binary JPEG payload (immediately follows capture response)
+  Kind 0x03 = Typed PNG/MP4 blob (only after gateway_features announces blob)
 ```
 
 Full specification: [docs/PROTOCOL.md](docs/PROTOCOL.md).

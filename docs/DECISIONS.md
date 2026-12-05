@@ -51,3 +51,39 @@
 **Decision:** No pairing or token.
 
 **Reason:** The system is used only on a trusted home LAN. Revisit before exposing the gateway port anywhere else.
+
+## ADR-009: Optional, verified on-device models
+
+**Decision:** Gesture, face, segmentation and object models are off by default and are not bundled. The phone downloads a model on demand from a version-pinned URL and accepts it only after its size and SHA-256 match the catalog. The `basic` / `standard` / `high` device tier recommends models; it does not forbid enabling one on a lower tier. The phone benchmarks GPU, NPU and CPU when enabling a model without a saved result.
+
+**Reason:** Basic camera use, OCR and barcodes work without model downloads. A capability tier and measured speed help choose models that run well on each phone.
+
+**Trade-off:** The MediaPipe native libraries for four ABIs still increase the APK from roughly 83 MB to 161 MB, even without model files. ABI splits or a lite flavor are possible maintainer options.
+
+## ADR-010: Negotiate typed blob frames within protocol v1
+
+**Decision:** Add frame kind `0x03` for typed binary payloads. The gateway advertises `blob` in the registration ack's `gateway_features`; the phone sends `0x03` only after seeing it. JPEG keeps kind `0x02`. Protocol version remains 1.
+
+**Reason:** Transparent PNG cut-outs and MP4 clips need binary transfer. An older gateway closes the connection on an unknown kind, so capability negotiation preserves compatibility without a version bump.
+
+**Trade-off:** Without `blob`, transparent cut-outs fall back to white JPEGs and the MP4 cannot be fetched.
+
+## ADR-011: MP4 clips for people, keyframes for agents
+
+**Decision:** The phone records a short H.264 MP4 with `MediaCodec`/`MediaMuxer` and returns a timed JPEG keyframe sheet. `camera_clip_frames` extracts chosen moments. The MCP server fetches the MP4 only for `save_to` and never places it in model context.
+
+**Reason:** Agents inspect images; people can review the complete motion in a video file. The keyframe sheet gives the agent a compact view of motion and timing.
+
+## ADR-012: One shutter, many zooms
+
+**Decision:** With `camera_capture(keep=true)`, the gateway caches the phone's full-resolution upright JPEG in memory and returns a smaller display copy and `capture_id`. `camera_zoom` crops or tiles that cached still at source pixel density. The cache expires after five minutes and is limited to three captures per device and 80 MiB overall.
+
+**Reason:** Several details from the same instant can be inspected without new shutters, focus changes or full-resolution uploads.
+
+**Trade-off:** An expired or evicted `capture_id` must be captured again; gateway memory holds recent JPEGs until eviction.
+
+## ADR-013: Bound MCP context with toolsets
+
+**Decision:** `--toolsets` selects `core`, `bench`, `views`, `ai`, `target` and `clips`; `core` is always present. The default is all 30 tools for compatibility. The environment variable `ANDROID_CAMERA_MCP_TOOLSETS` provides the same selection when the CLI option is absent.
+
+**Reason:** Tool definitions consume agent context even when unused. The full list is approximately 9.1k tokens; `core` alone is approximately 4.1k.
