@@ -16,7 +16,15 @@ The server's MCP `instructions` tell the agent to call one tool at a time and lo
 
 ## Toolsets
 
-The stdio server exposes all 30 tools by default for compatibility. Use `android-camera-mcp mcp --toolsets core,bench` or set `ANDROID_CAMERA_MCP_TOOLSETS=core,bench` to expose fewer. The CLI option takes precedence over the environment variable. Names are comma-separated and case-insensitive; `core` is always included. An empty value or `all` selects every group. An unknown name is an error. The selected groups also determine the MCP instructions and bench prompts.
+The stdio server exposes all 30 tools by default for compatibility. Use `android-camera-mcp mcp --toolsets core,bench` or set `ANDROID_CAMERA_MCP_TOOLSETS=core,bench` to expose fewer. The CLI option takes precedence over the environment variable.
+
+- Items are comma-separated and case-insensitive.
+- An item is a toolset name, `all`, or a single tool name such as `camera_cutout`.
+- A leading `-` drops a toolset or tool, for example `-camera_stream_start` or `-clips`.
+- Selection starts from `core`. Drops apply after all additions.
+- An empty value selects every tool. `camera_list` cannot be dropped. An unknown name is an error.
+- If the value begins with `-`, write it as `--toolsets=-clips`, or start with a positive item such as `core,-clips`. Otherwise it is read as a separate option.
+- The selected tools also determine the MCP instructions (steps for tools that are not loaded are left out) and which bench prompts are offered.
 
 | Toolset | Member tools |
 |---------|--------------|
@@ -27,7 +35,17 @@ The stdio server exposes all 30 tools by default for compatibility. Use `android
 | `target` | `camera_target_set`, `camera_target_status`, `camera_target_clear` |
 | `clips` | `camera_clip`, `camera_clip_frames` |
 
-The full tool list costs approximately 9.1k context tokens; `core` alone costs approximately 4.1k. These are estimates, not runtime limits. A group controls tool visibility, not what an installed phone app can do.
+Measured with Claude Code's `/context`: all 30 tools cost about 11.8k context tokens, plus 1.6k for the instructions. `core` costs about 5.3k plus 1.0k. A toolset controls tool visibility, not what an installed phone app can do.
+
+A small everyday selection with background removal and LED checks (9 tools, about 5.4k plus 1.0k):
+
+```
+--toolsets core,camera_cutout,camera_probe,-camera_stream_start,-camera_stream_frame,-camera_stream_stop,-camera_status,-camera_set_zoom,-camera_set_torch,-camera_set_flash,-camera_select_lens
+```
+
+`camera_capture` still takes `zoom_ratio`, `torch` and `flash_mode` per shot. The segmenter model must already be enabled on the phone, because `camera_ml` is not loaded.
+
+The published input schemas are compacted. Optional parameters are listed as their plain type, without `anyOf: [..., null]`, `default: null` or `title`, which cuts about a third of the tokens. The server still accepts `null` for them.
 
 ## Device tools
 

@@ -216,12 +216,12 @@ The MCP server exposes camera tools via `FastMCP`:
 | Command | Options | Description |
 | :--- | :--- | :--- |
 | `android-camera-mcp gateway` | `--host 0.0.0.0`, `--port 8765`, `--api-host 127.0.0.1`, `--api-port 8766`, `--min-capture-interval 1.5`, `--max-queue 4`, `--no-mdns`, `--log-file PATH`, `-v` | Run the persistent TCP device gateway and local control API |
-| `android-camera-mcp mcp` | `--api-host 127.0.0.1`, `--api-port 8766`, `--archive [DIR]`, `--toolsets core,bench,...`, `--log-file PATH`, `-v` | Run the MCP `stdio` server (default subcommand when invoked as `android-camera-mcp` or `uvx android-camera-mcp`) |
+| `android-camera-mcp mcp` | `--api-host 127.0.0.1`, `--api-port 8766`, `--archive [DIR]`, `--toolsets core,bench,-camera_set_flash,...`, `--log-file PATH`, `-v` | Run the MCP `stdio` server (default subcommand when invoked as `android-camera-mcp` or `uvx android-camera-mcp`) |
 | `android-camera-mcp --version` | `-V` / `--version` | Print installed package version |
 
 > Optional environment variables: `ANDROID_CAMERA_API_HOST` (default `127.0.0.1`) and `ANDROID_CAMERA_API_PORT` (default `8766`). When running from a source checkout, `python main.py ...` remains fully supported.
 
-`--toolsets` selects `core`, `bench`, `views`, `ai`, `target` and/or `clips` (default `all`; `core` always included). `ANDROID_CAMERA_MCP_TOOLSETS` sets the same choice when the CLI option is absent. All 30 tools cost about 9.1k context tokens; `core` alone is about 4.1k. `--archive` without a directory stores dated captures under `~/.android-camera-mcp/captures`; `--archive DIR` chooses a location. `ANDROID_CAMERA_MCP_ARCHIVE=1`, `true` or a directory path also enables it; the CLI value wins. See [MCP tools](docs/MCP_TOOLS.md) for parameters and saving rules.
+`--toolsets` selects `core`, `bench`, `views`, `ai`, `target` and/or `clips`, and single tools such as `camera_cutout`. A leading `-` drops a group or tool, for example `-camera_stream_start`. The default is all tools; selection otherwise starts from `core`. `ANDROID_CAMERA_MCP_TOOLSETS` sets the same choice when the CLI option is absent. All 30 tools cost about 11.8k context tokens; `core` alone is about 5.3k. See [toolsets](docs/MCP_TOOLS.md#toolsets) for a 5.4k everyday selection. `--archive` without a directory stores dated captures under `~/.android-camera-mcp/captures`; `--archive DIR` chooses a location. `ANDROID_CAMERA_MCP_ARCHIVE=1`, `true` or a directory path also enables it; the CLI value wins. See [MCP tools](docs/MCP_TOOLS.md) for parameters and saving rules.
 
 ### Pacing & Error Handling
 - **Queue, not reject**: calls for one phone run one at a time in arrival order; a capture within ~1.5s of the previous one waits for the cooldown. Only more than 4 waiting calls return `RATE_LIMITED`.

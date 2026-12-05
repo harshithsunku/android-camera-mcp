@@ -84,6 +84,11 @@
 
 ## ADR-013: Bound MCP context with toolsets
 
-**Decision:** `--toolsets` selects `core`, `bench`, `views`, `ai`, `target` and `clips`; `core` is always present. The default is all 30 tools for compatibility. The environment variable `ANDROID_CAMERA_MCP_TOOLSETS` provides the same selection when the CLI option is absent.
+**Decision:**
+- `--toolsets` selects the groups `core`, `bench`, `views`, `ai`, `target` and `clips`, and single tools by name. A leading `-` drops a group or tool.
+- Selection starts from `core`. `camera_list` cannot be dropped.
+- The default is all 30 tools for compatibility. The environment variable `ANDROID_CAMERA_MCP_TOOLSETS` provides the same selection when the CLI option is absent.
+- Instructions and prompts follow the selected tools.
+- Published input schemas drop pydantic's `anyOf: [T, null]`, `default: null` and `title` noise.
 
-**Reason:** Tool definitions consume agent context even when unused. The full list is approximately 9.1k tokens; `core` alone is approximately 4.1k.
+**Reason:** Tool definitions consume agent context even when unused. Measured with Claude Code's `/context`, the full list costs about 11.8k tokens after compaction, down from 17.1k before. `core` costs about 5.3k, down from 7.7k. Earlier figures (9.1k / 4.1k) were character-count estimates and too low. Single-tool selection lets a user fit a fixed budget, such as an everyday set of 9 tools at about 5.4k.

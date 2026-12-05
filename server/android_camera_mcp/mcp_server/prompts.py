@@ -7,11 +7,21 @@ electronics / robotics bench.
 
 from __future__ import annotations
 
+from typing import Callable, Iterable, Optional
+
 from mcp.server.fastmcp import FastMCP
 
 
-def register_prompts(mcp: FastMCP) -> None:
-    @mcp.prompt()
+def register_prompts(mcp: FastMCP, tools: Optional[Iterable[str]] = None) -> None:
+    """Register the workflows whose tools are loaded (tools=None: all of them)."""
+    loaded = None if tools is None else set(tools)
+
+    def prompt(*needs: str) -> Callable:
+        if loaded is None or all(n in loaded for n in needs):
+            return mcp.prompt()
+        return lambda fn: fn
+
+    @prompt("camera_view_save", "camera_view_list")
     def bench_setup(device_id: str = "") -> str:
         """Set up the phone as a bench camera: views for the places you will look at."""
         dev = device_id or "<device_id from camera_list>"
@@ -26,7 +36,7 @@ Set it up once so later checks are one call each:
 4. camera_view_list to confirm. Later use camera_capture(view="mcu_pins"); a low view match means the rig moved.
 5. Put the settings back: camera_set_exposure(mode="auto"), camera_set_focus("continuous")."""
 
-    @mcp.prompt()
+    @prompt("camera_probe")
     def bench_verify_led(device_id: str = "", led: str = "the status LED", expected: str = "blinks at 1 Hz") -> str:
         """Verify an LED's behaviour (blink rate, colour, on/off) after flashing firmware."""
         dev = device_id or "<device_id>"
@@ -43,7 +53,7 @@ Set it up once so later checks are one call each:
    together with the action (a background `sleep 2 && <flash command>`).
 6. Restore: camera_set_exposure(mode="auto")."""
 
-    @mcp.prompt()
+    @prompt("camera_wait")
     def bench_verify_wiring(device_id: str = "", connections: str = "GPIO4 -> LED anode via 220R") -> str:
         """Check physical wiring against an expected connection list."""
         dev = device_id or "<device_id>"
@@ -59,7 +69,7 @@ Set it up once so later checks are one call each:
    not read; ask for a closer shot or better light instead (torch, or diffuse light against glare).
 6. Save evidence when useful: camera_capture(..., save_to="docs/wiring/<name>.jpg")."""
 
-    @mcp.prompt()
+    @prompt("camera_burst", "camera_wait")
     def bench_read_instrument(device_id: str = "", instrument: str = "the multimeter") -> str:
         """Read a display: multimeter, OLED/LCD, 7-segment, power supply."""
         dev = device_id or "<device_id>"
@@ -73,7 +83,7 @@ Set it up once so later checks are one call each:
    camera_wait(mode="stable") before reading.
 5. Restore auto exposure afterwards."""
 
-    @mcp.prompt()
+    @prompt("camera_burst", "camera_wait")
     def bench_watch_motion(device_id: str = "", what: str = "the servo") -> str:
         """Observe a moving mechanism (servo, motor, robot) and describe what happened."""
         dev = device_id or "<device_id>"

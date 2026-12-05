@@ -6,7 +6,7 @@ Two processes:
       Long-running daemon. Accepts the phone's TCP connection and serves a
       local control API on 127.0.0.1:8766.
 
-  android-camera-mcp mcp [--api-host 127.0.0.1] [--api-port 8766] [--archive [DIR]] [--toolsets core,bench,...]
+  android-camera-mcp mcp [--api-host 127.0.0.1] [--api-port 8766] [--archive [DIR]] [--toolsets core,bench,camera_cutout,-camera_set_flash,...]
       MCP server over stdio, started by the MCP client (Claude Desktop,
       Cursor, Kiro, Antigravity...). Forwards tool calls to the gateway daemon.
       "mcp" is the default when no subcommand is given.
@@ -89,13 +89,17 @@ async def run_gateway(
 
 def run_mcp(api_host: str, api_port: int, archive: str | None = None, toolsets: str | None = None) -> None:
     from .mcp_server.gateway_client import GatewayClient
-    from .mcp_server.tools import create_mcp_server, parse_toolsets
+    from .mcp_server.tools import create_mcp_server, select_tools
 
     spec = toolsets if toolsets is not None else os.environ.get("ANDROID_CAMERA_MCP_TOOLSETS")
+    try:
+        tools = select_tools(spec)
+    except ValueError as exc:
+        raise SystemExit(f"--toolsets: {exc}") from None
     mcp = create_mcp_server(
         GatewayClient(host=api_host, port=api_port),
         archive=archive_from_env_or_arg(archive),
-        toolsets=parse_toolsets(spec),
+        toolsets=tools,
     )
     asyncio.run(mcp.run_stdio_async())
 
@@ -142,8 +146,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     mc.add_argument(
         "--toolsets", default=None,
-        help="Comma-separated tool groups to expose: core,bench,views,ai,target,clips "
-             "(default all; core = the original 15 tools). Fewer tools = less agent context. "
+        help="Comma-separated toolsets (core,bench,views,ai,target,clips,all) and/or tool names "
+             "(camera_probe); a leading '-' drops one (-camera_stream_start). Starts from core "
+             "(the original 15 tools); default: all tools. Fewer tools = less agent context. "
              "Env: ANDROID_CAMERA_MCP_TOOLSETS",
     )
     mc.add_argument("--log-file", default=None, help="Also write logs to this file (rotated)")
