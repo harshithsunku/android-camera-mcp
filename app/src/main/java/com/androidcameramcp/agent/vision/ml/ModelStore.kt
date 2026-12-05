@@ -29,6 +29,20 @@ class ModelStore(private val context: Context) {
 
     val sideloadDir: File? get() = context.getExternalFilesDir("models")
 
+    init {
+        // Files no catalog entry uses any more (a model replaced by a newer
+        // file name) or downloads cut off when the app last stopped.
+        val known = ModelCatalog.ALL.map { it.fileName }.toSet()
+        try {
+            dir.listFiles()?.filter { it.isFile && it.name !in known }?.forEach { stale ->
+                TraceLog.i(tag, "Removing unused model file ${stale.name} (${stale.length()} bytes)")
+                stale.delete()
+            }
+        } catch (t: Throwable) {
+            TraceLog.w(tag, "Could not clean the models folder", t)
+        }
+    }
+
     fun file(spec: ModelSpec) = File(dir, spec.fileName)
 
     /** ready | missing. A file is only "ready" after its SHA-256 matched once (recorded in prefs). */
