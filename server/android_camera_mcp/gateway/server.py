@@ -756,6 +756,9 @@ class GatewayServer:
         privacy_blur: Optional[bool] = None,
         timeout: float = 45.0,
         keep: Optional[bool] = None,
+        focus_on_crop: Optional[bool] = None,
+        ensure_sharp: Optional[bool] = None,
+        stack: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Capture a still. width/height/max_dimension are an upper bound; the
         phone downsizes while keeping the aspect ratio and never upscales.
@@ -772,6 +775,9 @@ class GatewayServer:
 
         keep: request the full-resolution JPEG, cache it, and return a small
         display copy plus a capture_id for later local zooms.
+
+        focus_on_crop / ensure_sharp / stack (2-8): phone-side clarity options
+        (feature "clarity"); see the camera_capture tool.
         """
         params: Dict[str, Any] = {"quality": max(1, min(100, int(jpeg_quality)))}
         size_limits = () if keep else (("width", width), ("height", height))
@@ -830,6 +836,14 @@ class GatewayServer:
             params["focus_y"] = fy
         if privacy_blur:
             params["privacy_blur"] = True
+        if focus_on_crop:
+            params["focus_on_crop"] = True
+        if ensure_sharp:
+            params["ensure_sharp"] = True
+        if stack is not None and int(stack) != 1:
+            if not 2 <= int(stack) <= 8:
+                return error_result(ErrorCodes.INVALID_ARGUMENT, "stack must be 1-8")
+            params["stack"] = int(stack)
 
         result = await self.send_command(
             device_id, "capture", params=params, timeout=timeout, was_capture=True

@@ -782,6 +782,26 @@ class CameraController(
         }
     }
 
+    /** The focus mode set by the last setFocus call, to put back after a one-shot change. */
+    data class FocusState(val mode: String, val point: NormPoint?, val distance: Float?)
+
+    fun focusState(): FocusState = FocusState(focusMode, focusPoint, focusDistance)
+
+    /** Put back a [focusState] snapshot (re-runs the AF scan for "auto"). */
+    suspend fun restoreFocus(state: FocusState) {
+        when (state.mode) {
+            "manual" -> setFocus("manual", state.distance)
+            "auto" -> setFocus("auto", null, state.point)
+            else -> setFocus("continuous", null)
+        }
+    }
+
+    /** Autofocus and focus-at-a-point support of the open camera. */
+    fun focusSupport(): Pair<Boolean, Boolean> {
+        val caps = describe(requireCamera().cameraInfo)
+        return caps.autofocus to caps.focusPoint
+    }
+
     /** Metering point for an upright 0..1 point, relative to a bound use case's buffer. */
     private fun meteringPoint(cam: Camera, point: NormPoint): androidx.camera.core.MeteringPoint {
         val rotation = cam.cameraInfo.getSensorRotationDegrees(targetRotation)
@@ -1005,8 +1025,21 @@ class CameraController(
      * If the camera does not deliver within [CAPTURE_TIMEOUT_MS], the binding
      * is dropped so the next command reopens the camera instead of hanging.
      */
-    @OptIn(ExperimentalCoroutinesApi::class)
     suspend fun capture(quality: Int, maxWidth: Int?, maxHeight: Int?, crop: CropRect? = null): CaptureResult {
+        val raw = captureRaw()
+        return encodeStill(raw, quality, maxWidth, maxHeight, crop)
+    }
+
+    /** A still as the camera delivered it: JPEG bytes in sensor orientation plus the rotation that makes it upright. */
+    class RawStill(val jpeg: ByteArray, val rotation: Int, val cameraId: String?, val captureMs: Long)
+
+    /**
+     * Take one still without decoding it. If the camera does not deliver
+     * within [CAPTURE_TIMEOUT_MS], the binding is dropped so the next command
+     * reopens the camera instead of hanging.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    suspend fun captureRaw(): RawStill {
         val ic = imageCapture ?: throw CameraOpException(CAMERA_UNAVAILABLE, "Camera is not open")
         ic.targetRotation = targetRotation
         val cameraId = activeCameraId
@@ -1058,16 +1091,30 @@ class CameraController(
             )
         }
         val captureMs = SystemClock.elapsedRealtime() - t0
+        try {
+            if (image.format != ImageFormat.JPEG || image.planes.isEmpty()) {
+                throw CameraOpException(CAPTURE_FAILED, "Unexpected image format ${image.format}")
+            }
+            val buffer = image.planes[0].buffer
+            val bytes = ByteArray(buffer.remaining())
+            buffer.get(bytes)
+            return RawStill(bytes, image.imageInfo.rotationDegrees, cameraId, captureMs)
+        } finally {
+            image.close()
+        }
+    }
 
+    /**
+     * Encode a still: the result fits within maxWidth x maxHeight (either may
+     * be null), keeps the aspect ratio, is never upscaled, and has the pixels
+     * rotated upright so it does not depend on EXIF orientation.
+     */
+    suspend fun encodeStill(raw: RawStill, quality: Int, maxWidth: Int?, maxHeight: Int?, crop: CropRect? = null): CaptureResult {
         val t1 = SystemClock.elapsedRealtime()
         val result = withContext(Dispatchers.Default) {
-            try {
-                encode(image, quality.coerceIn(1, 100), maxWidth, maxHeight, cameraId, crop)
-            } finally {
-                image.close()
-            }
+            encode(raw.jpeg, raw.rotation, quality.coerceIn(1, 100), maxWidth, maxHeight, raw.cameraId, crop)
         }
-        return result.copy(captureMs = captureMs, encodeMs = SystemClock.elapsedRealtime() - t1)
+        return result.copy(captureMs = raw.captureMs, encodeMs = SystemClock.elapsedRealtime() - t1)
     }
 
     /**
@@ -1238,19 +1285,14 @@ class CameraController(
     }
 
     private fun encode(
-        image: ImageProxy,
+        bytes: ByteArray,
+        rotation: Int,
         quality: Int,
         maxWidth: Int?,
         maxHeight: Int?,
         cameraId: String?,
         crop: CropRect? = null,
     ): CaptureResult {
-        if (image.format != ImageFormat.JPEG || image.planes.isEmpty()) {
-            throw CameraOpException(CAPTURE_FAILED, "Unexpected image format ${image.format}")
-        }
-        val buffer = image.planes[0].buffer
-        val bytes = ByteArray(buffer.remaining())
-        buffer.get(bytes)
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -1258,7 +1300,6 @@ class CameraController(
         val srcH = bounds.outHeight
         if (srcW <= 0 || srcH <= 0) throw CameraOpException(CAPTURE_FAILED, "Camera returned an unreadable JPEG")
 
-        val rotation = image.imageInfo.rotationDegrees
         val appliedCrop = crop?.clamped()
         val swap = rotation % 180 != 0
         val uprightW = if (swap) srcH else srcW

@@ -36,6 +36,9 @@ MAX_COMMAND_TIMEOUT_S = 120.0
 
 _CAPTURE_KEYS = {
     "device_id",
+    "focus_on_crop",
+    "ensure_sharp",
+    "stack",
     "camera_id",
     "width",
     "height",

@@ -239,7 +239,42 @@ def _image_contents(result: Dict[str, Any], label: str) -> List[Any]:
         )
     else:
         contents.append(TextContent(type="text", text="(No image payload received)"))
+    note = _clarity_note(data.get("clarity"))
+    if note:
+        contents[0] = TextContent(type="text", text=contents[0].text + note)
     return contents
+
+
+def _clarity_note(clarity: Any) -> str:
+    """One line on what focus_on_crop / ensure_sharp / stack did on the phone."""
+    if not isinstance(clarity, dict):
+        return ""
+    parts = []
+    focus = clarity.get("focus_on_crop")
+    if isinstance(focus, dict):
+        if focus.get("skipped"):
+            parts.append(f"focus_on_crop skipped ({focus['skipped']})")
+        else:
+            parts.append("focused on the crop" + ("" if focus.get("focused", True) else " (AF did not confirm focus)"))
+    sharp = clarity.get("ensure_sharp")
+    if isinstance(sharp, dict) and "attempts" in sharp:
+        ref = sharp.get("reference")
+        text = f"sharpness {sharp.get('scores')}" + (f" vs live {ref}" if ref is not None else "")
+        text += f" in {sharp['attempts']} shot(s)"
+        if not sharp.get("sharp", True):
+            text += " — still looks blurred: steady the phone, add light or move the camera"
+        parts.append(text)
+    stack = clarity.get("stack")
+    if isinstance(stack, dict):
+        frames = stack.get("frames") or []
+        dropped = [f.get("why") for f in frames if isinstance(f, dict) and not f.get("used")]
+        text = f"stacked {stack.get('used')}/{stack.get('requested')} stills"
+        if dropped:
+            text += f" (dropped: {', '.join(str(d) for d in dropped)})"
+        if stack.get("reduced_for_memory"):
+            text += ", resolution reduced to fit memory — crop tighter for full detail"
+        parts.append(text)
+    return ("; " + "; ".join(parts)) if parts else ""
 
 
 def _grid_spec(grid: Optional[str]) -> Optional[str]:
@@ -856,6 +891,9 @@ def create_mcp_server(
         target: bool = False,
         isolate: bool = False,
         target_margin: Optional[float] = None,
+        focus_on_crop: bool = False,
+        ensure_sharp: bool = False,
+        stack: int = 1,
     ) -> list:
         """Capture a JPEG still, optionally cropped on the phone, and return it.
 
@@ -890,11 +928,31 @@ def create_mcp_server(
         target=true: full-resolution still cropped to the tracked target
         (camera_target_set), plus target_margin (default 0.15 of its size);
         isolate=true also removes the background (transparent PNG cut-out).
+        Clarity for small text and markings (phone app with "clarity"):
+        focus_on_crop=true runs one AF+AE scan at the crop centre first (the
+        previous focus mode returns afterwards); ensure_sharp=true compares
+        the still with the live frame and refocuses + retakes (max 3 shots)
+        if it came out blurred; stack=2..8 averages that many stills (blurred
+        or moved ones dropped, aligned): less noise in poor light, static
+        scene only, ~0.5-1 s per still.
         """
         params = {key: value for key, value in locals().items() if value is not None}
         gate = await _missing_feature(device_id, "privacy_blur") if privacy_blur else None
         if gate:
             return [TextContent(type="text", text=f"Capture failed: {gate}")]
+        clarity: Dict[str, Any] = {}
+        if focus_on_crop:
+            clarity["focus_on_crop"] = True
+        if ensure_sharp:
+            clarity["ensure_sharp"] = True
+        if stack != 1:
+            if not 2 <= int(stack) <= 8:
+                return [TextContent(type="text", text="Capture failed: [INVALID_ARGUMENT] stack must be 1-8")]
+            clarity["stack"] = int(stack)
+        if clarity:
+            gate = await _missing_feature(device_id, "clarity")
+            if gate:
+                return [TextContent(type="text", text=f"Capture failed: {gate}")]
         if target:
             return await _target_image_call(
                 "camera_capture", device_id, "Capture (target)", "capture",
@@ -904,6 +962,7 @@ def create_mcp_server(
                     **({"isolate": True} if isolate else {}),
                     **({"target_margin": float(target_margin)} if target_margin is not None else {}),
                     **({"privacy_blur": True} if privacy_blur else {}),
+                    **clarity,
                 },
                 params, grid,
             )
@@ -953,6 +1012,7 @@ def create_mcp_server(
                 focus_y=focus_y,
                 privacy_blur=True if privacy_blur else None,
                 **({"keep": True} if keep else {}),
+                **clarity,
             )
         kept_result = None
         keep_save_note = ""

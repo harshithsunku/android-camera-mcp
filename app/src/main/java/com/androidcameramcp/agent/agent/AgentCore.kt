@@ -98,6 +98,7 @@ class AgentCore(
     private var logUploadJob: Job? = null
     private val sceneAnalyzer = SceneAnalyzer()
     private val bench = BenchOps(camera)
+    private val clarity = ClarityOps(camera)
 
     /** Extensions the gateway announced in its register ack (e.g. "blob" frames). */
     @Volatile private var gatewayFeatures: Set<String> = emptySet()
@@ -227,6 +228,7 @@ class AgentCore(
                     add("ml")
                     add("cutout")
                     add("privacy_blur")
+                    add("clarity")
                     if (camera.previewFramesAvailable) {
                         add("preview_frame")
                         add("stream")
@@ -602,6 +604,14 @@ class AgentCore(
             val wantedCamera = effective.optString("camera_id", "")
             val presetName = effective.optString("preset", "")
             val focusPoint = parsePoint(effective, "focus_x", "focus_y")
+            val stackParam = effective.optInt("stack", 1)
+            if (stackParam !in 1..ClarityOps.MAX_STACK) throw invalid("stack must be 1-${ClarityOps.MAX_STACK}")
+            val clarityOpts = ClarityOps.Options(
+                focusOnCrop = effective.optBoolean("focus_on_crop", false),
+                ensureSharp = effective.optBoolean("ensure_sharp", false),
+                stack = stackParam,
+            )
+            var clarityInfo: JSONObject? = null
 
             var cameraChanged = false
             val result = withCamera(timing) {
@@ -617,13 +627,20 @@ class AgentCore(
                 if (effective.has("exposure_compensation")) {
                     camera.setExposure(effective.getInt("exposure_compensation"))
                 }
-                camera.capture(quality, maxW, maxH, crop = parseCrop(effective))
+                if (clarityOpts.active) {
+                    val (r, info) = clarity.capture(quality, maxW, maxH, parseCrop(effective), clarityOpts, focusPoint != null)
+                    clarityInfo = info
+                    r
+                } else {
+                    camera.capture(quality, maxW, maxH, crop = parseCrop(effective))
+                }
             }
             timing.captureMs = result.captureMs
             timing.encodeMs = result.encodeMs
             if (cameraChanged) sendCapabilities()
             val meta = imageMeta(result)
             if (presetName.isNotEmpty()) meta.put("preset", presetName)
+            clarityInfo?.let { meta.put("clarity", it) }
             return Reply(meta, result, "AI capture")
         } finally {
             captureBusy.set(false)
