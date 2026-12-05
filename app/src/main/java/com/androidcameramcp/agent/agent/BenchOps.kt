@@ -168,7 +168,7 @@ class BenchOps(private val camera: CameraController) {
 
     /** At most 120 [t_ms, luma] points, evenly picked. */
     private fun seriesJson(t: LongArray, y: FloatArray, n: Int): JSONArray {
-        val step = max(1, n / 120)
+        val step = max(1, (n + 119) / 120)
         val out = JSONArray()
         var i = 0
         while (i < n) {

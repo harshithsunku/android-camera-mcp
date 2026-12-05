@@ -168,6 +168,9 @@ def register_target_tools(
     @mcp.tool()
     async def camera_target_clear(device_id: str) -> str:
         """Stop following the target."""
+        missing = await missing_feature(device_id, "target")
+        if missing:
+            return f"Failed: {missing}"
         result = await _send("camera_target_clear", device_id, "target_clear", {}, timeout=10.0)
         if not result.get("success"):
             return f"Failed: {err_text(result)}"

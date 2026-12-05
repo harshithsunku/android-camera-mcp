@@ -26,6 +26,8 @@ def _format_status(d: Dict[str, Any]) -> str:
         f"GPU {dev.get('gpu')}, GLES {dev.get('gles')}, OpenCL {dev.get('opencl')}, "
         f"Play Services {dev.get('play_services')}; always_blur_faces={d.get('always_blur_faces')}"
     ]
+    if d.get("stream_stopped"):
+        lines.append("The running stream was stopped: stream frames cannot be face-blurred.")
     for m in d.get("models") or []:
         if not isinstance(m, dict):
             continue

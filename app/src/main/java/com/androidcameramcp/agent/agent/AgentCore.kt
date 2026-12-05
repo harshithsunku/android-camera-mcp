@@ -567,7 +567,13 @@ class AgentCore(
         "probe" -> doProbe(params, timing)
         "burst" -> doBurst(params, timing)
         "wait_change" -> doWaitChange(params, timing)
-        "ml" -> Reply(ml.manage(params), source = "AI models").also { sendCapabilities() }
+        "ml" -> Reply(ml.manage(params), source = "AI models").also {
+            // Stream frames are not blurred: turning always-on blur on ends a running stream.
+            if (ml.wantsBlur(JSONObject()) && streamer.stop("always-on face blur enabled")) {
+                it.data.put("stream_stopped", true)
+            }
+            sendCapabilities()
+        }
         "clip" -> doClip(params, timing)
         "clip_get" -> doClipGet(params)
         "clip_frames" -> doClipFrames(params, timing)

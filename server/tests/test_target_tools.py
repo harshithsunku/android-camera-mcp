@@ -94,3 +94,12 @@ def test_clip_without_save_does_not_fetch_video_and_frames_tool():
     assert "INVALID_ARGUMENT" in _call(b, "camera_clip_frames", {"device_id": "d", "clip_id": "clip-1", "at_ms": []})
     old = FakeBackend(FEATURES)
     assert "UNSUPPORTED" in _call(old, "camera_clip", {"device_id": "d"})
+
+
+def test_target_clear_checks_the_phone_app():
+    old = FakeBackend(NEW_FEATURES)
+    assert "UNSUPPORTED" in _call(old, "camera_target_clear", {"device_id": "d"})
+    assert old.commands == []
+    b = FakeBackend(FEATURES, {"target_clear": {"data": {"cleared": True}}})
+    assert "Target cleared." in _call(b, "camera_target_clear", {"device_id": "d"})
+    assert b.commands[-1][0] == "target_clear"
