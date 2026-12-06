@@ -16,12 +16,22 @@ The server's MCP `instructions` tell the agent to call one tool at a time and lo
 
 ## Toolsets
 
-The stdio server exposes all 30 tools by default for compatibility. Use `android-camera-mcp mcp --toolsets core,bench` or set `ANDROID_CAMERA_MCP_TOOLSETS=core,bench` to expose fewer. The CLI option takes precedence over the environment variable.
+The stdio server exposes all 30 tools by default for compatibility. To expose fewer, the server takes the first of these that is set:
+
+1. `android-camera-mcp mcp --toolsets base,camera_wait`
+2. the environment variable `ANDROID_CAMERA_MCP_TOOLSETS`
+3. the file `~/.android-camera-mcp/tools.conf` (another path: `ANDROID_CAMERA_MCP_TOOLS_CONF`)
+
+The file lets every agent registered as plain `android-camera-mcp mcp` share one choice. Edit it with the checklist `android-camera-mcp tools`:
+- arrows move, space ticks or unticks a tool, Enter saves;
+- each tool shows two lines of description and its approximate token cost.
+
+`android-camera-mcp tools --list` shows the current choice, and `android-camera-mcp tools --set base` writes one without the checklist. In the file, `#` starts a comment, and lines are joined with commas.
 
 - Items are comma-separated and case-insensitive.
-- An item is a toolset name, `all`, or a single tool name such as `camera_cutout`.
+- An item is a toolset name, `all`, the preset `base`, or a single tool name such as `camera_cutout`.
 - A leading `-` drops a toolset or tool, for example `-camera_stream_start` or `-clips`.
-- Selection starts from `core`. Drops apply after all additions.
+- Selection starts from `core`, or from the preset when a preset is the first item. Drops apply after all additions.
 - An empty value selects every tool. `camera_list` cannot be dropped. An unknown name is an error.
 - If the value begins with `-`, write it as `--toolsets=-clips`, or start with a positive item such as `core,-clips`. Otherwise it is read as a separate option.
 - The selected tools also determine the MCP instructions (steps for tools that are not loaded are left out) and which bench prompts are offered.
@@ -35,17 +45,13 @@ The stdio server exposes all 30 tools by default for compatibility. Use `android
 | `target` | `camera_target_set`, `camera_target_status`, `camera_target_clear` |
 | `clips` | `camera_clip`, `camera_clip_frames` |
 
-Measured with Claude Code's `/context`: all 30 tools cost about 11.8k context tokens, plus 1.6k for the instructions. `core` costs about 5.3k plus 1.0k. A toolset controls tool visibility, not what an installed phone app can do.
+Measured with Claude Code's `/context`: all 30 tools cost about 11.7k context tokens, plus 1.6k for the instructions. `core` costs about 5.3k plus 1.0k. A toolset controls tool visibility, not what an installed phone app can do.
 
-A small everyday selection with background removal and LED checks (9 tools, about 5.4k plus 1.0k):
-
-```
---toolsets core,camera_cutout,camera_probe,-camera_stream_start,-camera_stream_frame,-camera_stream_stop,-camera_status,-camera_set_zoom,-camera_set_torch,-camera_set_flash,-camera_select_lens
-```
+The preset `base` is a small everyday selection with background removal and LED checks (9 tools, about 5.4k plus 1.0k): `camera_list`, `camera_info`, `camera_capture`, `camera_preview`, `camera_analyze`, `camera_set_focus`, `camera_set_exposure`, `camera_probe`, `camera_cutout`. `base,camera_wait` adds one tool; `base,-camera_probe` removes one.
 
 `camera_capture` still takes `zoom_ratio`, `torch` and `flash_mode` per shot. The segmenter model must already be enabled on the phone, because `camera_ml` is not loaded.
 
-The published input schemas are compacted. Optional parameters are listed as their plain type, without `anyOf: [..., null]`, `default: null` or `title`, which cuts about a third of the tokens. The server still accepts `null` for them.
+The published input schemas are compacted. Optional parameters are listed as their plain type, without `anyOf: [..., null]`, `default: null` or `title`, which cuts about a third of the tokens. The server still accepts `null` for them. Tool descriptions are published without docstring indentation, which Python versions before 3.13 would otherwise keep.
 
 ## Device tools
 

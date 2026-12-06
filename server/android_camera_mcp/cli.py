@@ -6,6 +6,7 @@ Two processes:
       Long-running daemon. Accepts the phone's TCP connection and serves a
       local control API on 127.0.0.1:8766.
 
+  android-camera-mcp tools [--list | --set SPEC]   # choose the tools agents load
   android-camera-mcp mcp [--api-host 127.0.0.1] [--api-port 8766] [--archive [DIR]] [--toolsets core,bench,camera_cutout,-camera_set_flash,...]
       MCP server over stdio, started by the MCP client (Claude Desktop,
       Cursor, Kiro, Antigravity...). Forwards tool calls to the gateway daemon.
@@ -89,13 +90,14 @@ async def run_gateway(
 
 def run_mcp(api_host: str, api_port: int, archive: str | None = None, toolsets: str | None = None) -> None:
     from .mcp_server.gateway_client import GatewayClient
-    from .mcp_server.tools import create_mcp_server, select_tools
+    from .mcp_server.tools import DEFAULT_TOOLS_CONF, create_mcp_server, resolve_tool_selection
 
-    spec = toolsets if toolsets is not None else os.environ.get("ANDROID_CAMERA_MCP_TOOLSETS")
+    conf = os.environ.get("ANDROID_CAMERA_MCP_TOOLS_CONF") or DEFAULT_TOOLS_CONF
     try:
-        tools = select_tools(spec)
+        tools, source = resolve_tool_selection(toolsets, os.environ.get("ANDROID_CAMERA_MCP_TOOLSETS"), conf)
     except ValueError as exc:
-        raise SystemExit(f"--toolsets: {exc}") from None
+        raise SystemExit(f"tool selection: {exc}") from None
+    logging.getLogger("mcp_server").info("Tools (%d) from %s", len(tools), source)
     mcp = create_mcp_server(
         GatewayClient(host=api_host, port=api_port),
         archive=archive_from_env_or_arg(archive),
@@ -137,6 +139,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     gw.add_argument("-v", "--verbose", action="store_true", help="Debug logging")
 
+    sub.add_parser(
+        "tools", add_help=False,
+        help="Choose which tools agents load: checklist saved to ~/.android-camera-mcp/tools.conf "
+             "(also --list, --set SPEC)",
+    )
     mc = sub.add_parser("mcp", help="Run the MCP stdio server (default)")
     mc.add_argument("--api-host", default=default_api_host, help="Gateway API host")
     mc.add_argument("--api-port", type=int, default=default_api_port, help="Gateway API port")
@@ -146,10 +153,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     mc.add_argument(
         "--toolsets", default=None,
-        help="Comma-separated toolsets (core,bench,views,ai,target,clips,all) and/or tool names "
-             "(camera_probe); a leading '-' drops one (-camera_stream_start). Starts from core "
-             "(the original 15 tools); default: all tools. Fewer tools = less agent context. "
-             "Env: ANDROID_CAMERA_MCP_TOOLSETS",
+        help="Comma-separated toolsets (core,bench,views,ai,target,clips,all), presets (base) "
+             "and/or tool names (camera_probe); a leading '-' drops one (-camera_stream_start). "
+             "Starts from core (the original 15 tools) or the preset named first. Without this "
+             "option: ANDROID_CAMERA_MCP_TOOLSETS, else ~/.android-camera-mcp/tools.conf "
+             "(edit it with 'android-camera-mcp tools'), else all tools. Fewer tools = less agent context.",
     )
     mc.add_argument("--log-file", default=None, help="Also write logs to this file (rotated)")
     mc.add_argument("-v", "--verbose", action="store_true", help="Debug logging")
@@ -159,6 +167,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> None:
     if argv is None:
         argv = sys.argv[1:]
+    if argv and argv[0] == "tools":
+        from .tools_picker import main as tools_main
+
+        raise SystemExit(tools_main(argv[1:]))
     if not argv or argv[0] not in ("gateway", "mcp", "-h", "--help", "-V", "--version"):
         argv = ["mcp", *argv]
     args = build_parser().parse_args(argv)

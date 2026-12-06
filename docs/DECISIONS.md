@@ -90,5 +90,6 @@
 - The default is all 30 tools for compatibility. The environment variable `ANDROID_CAMERA_MCP_TOOLSETS` provides the same selection when the CLI option is absent.
 - Instructions and prompts follow the selected tools.
 - Published input schemas drop pydantic's `anyOf: [T, null]`, `default: null` and `title` noise.
+- A `base` preset (9 everyday tools) and a shared `~/.android-camera-mcp/tools.conf`, edited with the `android-camera-mcp tools` checklist, let agents registered as plain `android-camera-mcp mcp` load one common selection. An explicit `--toolsets` or `ANDROID_CAMERA_MCP_TOOLSETS` still wins.
 
 **Reason:** Tool definitions consume agent context even when unused. Measured with Claude Code's `/context`, the full list costs about 11.8k tokens after compaction, down from 17.1k before. `core` costs about 5.3k, down from 7.7k. Earlier figures (9.1k / 4.1k) were character-count estimates and too low. Single-tool selection lets a user fit a fixed budget, such as an everyday set of 9 tools at about 5.4k.

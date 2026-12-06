@@ -17,6 +17,7 @@ In normal use this is a GatewayClient that forwards calls to the gateway daemon.
 from __future__ import annotations
 
 import base64
+import inspect
 import json
 import logging
 import math
@@ -149,6 +150,20 @@ TOOLSETS: Dict[str, Tuple[str, ...]] = {
 }
 ALL_TOOLS: Tuple[str, ...] = tuple(t for tools in TOOLSETS.values() for t in tools)
 
+# Named starting selections. Unlike toolsets they may overlap; as the first
+# item of a spec a preset replaces the default starting set (core).
+PRESETS: Dict[str, Tuple[str, ...]] = {
+    # Everyday bench work with background removal and LED checks (~5.4k tokens).
+    "base": (
+        "camera_list", "camera_info", "camera_capture", "camera_preview", "camera_analyze",
+        "camera_set_focus", "camera_set_exposure", "camera_probe", "camera_cutout",
+    ),
+}
+
+# Where `android-camera-mcp mcp` looks for a tool selection when neither
+# --toolsets nor ANDROID_CAMERA_MCP_TOOLSETS is given.
+DEFAULT_TOOLS_CONF = "~/.android-camera-mcp/tools.conf"
+
 
 def parse_toolsets(spec: Optional[str]) -> Set[str]:
     """'core,bench' -> {'core','bench'}; None / '' / 'all' -> every toolset.
@@ -166,36 +181,79 @@ def select_tools(spec: Optional[str]) -> Set[str]:
     """The tool names a --toolsets value selects.
 
     Comma-separated items: toolset names (core, bench, views, ai, target,
-    clips, all) and single tool names (camera_probe). A leading '-' drops a
-    toolset or tool. Selection starts from core; drops apply after all
-    additions. None or '' selects every tool. camera_list cannot be dropped.
-    Example: "core,ai,camera_probe,-camera_stream_start".
+    clips, all), presets (base) and single tool names (camera_probe). A
+    leading '-' drops a toolset or tool. Selection starts from core, or from
+    the preset named first; drops apply after all additions. None or ''
+    selects every tool. camera_list cannot be dropped.
+    Example: "core,ai,camera_probe,-camera_stream_start" or "base,camera_wait".
     """
     if spec is None or not spec.strip():
         return set(ALL_TOOLS)
+    items = [raw.strip().lower() for raw in spec.split(",") if raw.strip()]
     selected: Set[str] = set(TOOLSETS["core"])
+    if items and items[0] in PRESETS:
+        selected = set(PRESETS[items[0]])
+        items = items[1:]
     dropped: Set[str] = set()
-    for raw in spec.split(","):
-        item = raw.strip().lower()
-        if not item:
-            continue
+    for item in items:
         drop = item.startswith("-")
         name = item[1:].strip() if drop else item
         if name == "all":
             names = set(ALL_TOOLS)
         elif name in TOOLSETS:
             names = set(TOOLSETS[name])
+        elif name in PRESETS and not drop:
+            names = set(PRESETS[name])
         elif name in ALL_TOOLS:
             names = {name}
         else:
             raise ValueError(
                 f"unknown toolset or tool {name!r}; toolsets: {', '.join(TOOLSETS)}, all; "
-                f"or a tool name such as camera_probe"
+                f"presets: {', '.join(PRESETS)}; or a tool name such as camera_probe"
             )
         (dropped if drop else selected).update(names)
     if "camera_list" in dropped:
         raise ValueError("camera_list cannot be dropped: agents need it to find the device")
     return selected - dropped
+
+
+def read_tools_conf(path: "os.PathLike[str] | str") -> Optional[str]:
+    """The selection spec in a tools.conf file, or None when the file is
+    missing or holds no selection. '#' starts a comment; lines are joined
+    with commas, so one item per line works as well as one long line."""
+    p = Path(path).expanduser()
+    try:
+        text = p.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    items = []
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            items.append(line.strip(","))
+    spec = ",".join(i for i in items if i)
+    return spec or None
+
+
+def resolve_tool_selection(
+    arg: Optional[str], env: Optional[str], conf_path: "os.PathLike[str] | str",
+) -> Tuple[Set[str], str]:
+    """Tools for `mcp`: --toolsets, else the environment variable, else
+    tools.conf, else every tool. Returns (tools, where the choice came from).
+    A bad spec raises ValueError naming its source."""
+    if arg is not None:
+        spec, source = arg, "--toolsets"
+    elif env:
+        spec, source = env, "ANDROID_CAMERA_MCP_TOOLSETS"
+    else:
+        spec = read_tools_conf(conf_path)
+        source = str(Path(conf_path).expanduser())
+        if spec is None:
+            return set(ALL_TOOLS), "default (all tools)"
+    try:
+        return select_tools(spec), source
+    except ValueError as exc:
+        raise ValueError(f"{source}: {exc}") from None
 
 
 def _expand(items: Iterable[str]) -> Set[str]:
@@ -1727,4 +1785,7 @@ def create_mcp_server(
             mcp.remove_tool(tool)
     for info in mcp._tool_manager.list_tools():
         info.parameters = compact_schema(info.parameters)
+        # Python < 3.13 keeps the docstring indentation, which costs tokens.
+        if info.description:
+            info.description = inspect.cleandoc(info.description)
     return mcp

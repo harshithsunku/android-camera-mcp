@@ -137,3 +137,9 @@ def test_instructions_only_name_loaded_tools(spec):
     tools = select_tools(spec)
     named = set(re.findall(r"camera_[a-z_]+", build_instructions(tools))) & set(ALL_TOOLS)
     assert named <= tools, sorted(named - tools)
+
+
+def test_published_descriptions_have_no_docstring_indentation():
+    m = create_mcp_server(object())
+    for t in asyncio.run(m.list_tools()):
+        assert "\n        " not in (t.description or ""), t.name
