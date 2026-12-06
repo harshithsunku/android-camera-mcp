@@ -78,7 +78,7 @@ Inputs:
 - `crop_x`, `crop_y`, `crop_w`, `crop_h` (0..1, upright): ROI cropped **on the phone** before upload; `max_dimension` then applies to that ROI
 - `grid` (`"auto"`, `"true"`, or `"COLSxROWS"`): label the returned image; `"false"` or `""` turns it off
 - `crop_cell` (for example `"C4"` or `"C4:E6"`): phone-side crop using the named grid cells
-- `focus_x`, `focus_y` (0..1, upright, same coords as `crop_*`): focus and meter on this point before the shot, then hold it (needs `focus_point`)
+- `focus_x`, `focus_y` (0..1, upright, same coords as `crop_*`): focus and meter on this point before the shot, then hold it (needs `focus_point` on the camera used: the `camera_id` camera when given, else the active one)
 - `save_to` (optional `.jpg`/`.jpeg` path, or `.png` for a transparent targeted isolate), `overwrite` (default false)
 - `view` (optional saved view name): apply its camera settings and crop before capture
 - `keep` (default false): cache the full-resolution phone JPEG and return a smaller display copy plus `capture_id`; `save_to` writes the unresized JPEG (after any requested face blur) when `keep=true`
